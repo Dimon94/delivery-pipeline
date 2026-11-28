@@ -83,16 +83,100 @@ def start_result(returncode, stdout, stderr, *, version=None, request=None, requ
     return dict(status='failed',native_reply=raw,receipt=receipt)
 
 
+class NativeError(ValueError):
+    """结构化 Herdr CLI 错误，保留原始 JSON error envelope 供精确判定。"""
+    def __init__(self, message, envelope=None):
+        super().__init__(message)
+        self.envelope = envelope
+
+
+def _error_envelope(error):
+    if isinstance(error, NativeError) and isinstance(error.envelope, dict):
+        return error.envelope
+    if isinstance(error, ValueError):
+        text = str(error)
+        prefix = 'native read Unknown: '
+        raw = text[len(prefix):] if text.startswith(prefix) else text
+        try:
+            parsed = json.loads(raw)
+        except (ValueError, TypeError):
+            return None
+        if isinstance(parsed, dict):
+            return parsed
+    return None
+
+
+def _is_pane_not_found(error, expected_id):
+    envelope = _error_envelope(error)
+    if not isinstance(envelope, dict) or envelope.get('id') != expected_id:
+        return False
+    err = envelope.get('error')
+    return isinstance(err, dict) and err.get('code') == 'pane_not_found'
+
+
+def _path_within(path, root):
+    try:
+        Path(path).resolve().relative_to(Path(root).resolve())
+        return True
+    except (ValueError, OSError):
+        return False
+
+
+def _git_dir(worktree):
+    dot_git = Path(worktree) / '.git'
+    if dot_git.is_dir():
+        return dot_git
+    if dot_git.is_file():
+        lines = dot_git.read_text().strip().splitlines()
+        if lines and lines[0].startswith('gitdir:'):
+            target = Path(lines[0].split(':', 1)[1].strip())
+            return target if target.is_absolute() else (Path(worktree) / target).resolve()
+    return None
+
+
+def _find_worktree_writers(worktree, allowed_pids=()):
+    root = Path(worktree)
+    if not root.is_dir():
+        raise ValueError('inspect: original worktree path missing or unreadable')
+    git_dir = _git_dir(root)
+    if git_dir is not None:
+        for lock_name in ('index.lock', 'HEAD.lock', 'shallow.lock'):
+            if (git_dir / lock_name).exists():
+                raise ValueError(f'inspect: original worktree git lock active ({lock_name})')
+    try:
+        result = subprocess.run(['lsof', '-nP', '-d', 'cwd', '-F', 'pn'],
+                                capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise ValueError(f'inspect: original worktree writer check Unknown: {error}')
+    if result.returncode != 0:
+        raise ValueError('inspect: original worktree writer check Unknown: ' + result.stderr.strip())
+    allowed = {os.getpid(), *allowed_pids}
+    writers = []
+    current_pid = None
+    for line in result.stdout.splitlines():
+        if line.startswith('p'):
+            try:
+                current_pid = int(line[1:])
+            except ValueError:
+                current_pid = None
+        elif line.startswith('n') and current_pid is not None:
+            if current_pid not in allowed and _path_within(line[1:], root):
+                writers.append(current_pid)
+    return writers
+
+
 class NativeReplacement:
     """生产调用方。scope 是调用者明确授权的坐标，不是观察结果。
 
-    退出证据由同 terminal 的前台 shell + 原生 agent list 共同提供。
-    read_cli 仅是外部 I/O 测试边界，正常调用使用有界 CLI。
+    退出证据由同 terminal 的前台 shell + 原生 agent list 共同提供；源 pane 已关闭（pane_not_found）
+    时改以 agent list、已记录 writer_pids 退出与原工作树无活跃写者共同核验。
+    read_cli 与 find_worktree_writers 仅是外部 I/O 测试边界，正常调用使用有界 CLI。
     """
-    def __init__(self, scope, evidence, *, read_cli=None):
+    def __init__(self, scope, evidence, *, read_cli=None, find_worktree_writers=None):
         self.scope = dict(scope)
         self.evidence = evidence
         self.read_cli = read_cli or self._cli
+        self.find_worktree_writers = find_worktree_writers or _find_worktree_writers
 
     @staticmethod
     def _cli(*args):
@@ -100,7 +184,15 @@ class NativeReplacement:
             raise ValueError('not inside a Herdr pane')
         result = subprocess.run(['herdr', *args], capture_output=True, text=True, timeout=45)
         if result.returncode:
-            raise ValueError('native read Unknown: '+result.stderr.strip())
+            raw = result.stderr.strip()
+            envelope = None
+            try:
+                parsed = json.loads(raw)
+                if isinstance(parsed, dict):
+                    envelope = parsed
+            except (ValueError, TypeError):
+                pass
+            raise NativeError('native read Unknown: '+raw, envelope)
         if args[:2] == ('pane', 'read'):
             # pane read 的公开 CLI 输出是文本，不作为运行态身份 JSON 解码。
             return {'result': {'text': result.stdout}}
@@ -125,6 +217,44 @@ class NativeReplacement:
             raise ValueError('native process/agent schema Unknown')
         return pane,process,agents
 
+    def _sample_source(self, scope):
+        keys = ('workspace_id','tab_id','pane_id','terminal_id','cwd')
+        if not all(scope.get(k) for k in keys):
+            raise ValueError('native pane identity/cwd mismatch or Unknown')
+        try:
+            pane = self.read_cli('pane','get',scope['pane_id'])['result']['pane']
+        except ValueError as error:
+            if not _is_pane_not_found(error, 'cli:pane:get'):
+                raise
+            agents = self.read_cli('agent','list')['result']['agents']
+            if not isinstance(agents,list):
+                raise ValueError('native process/agent schema Unknown')
+            return 'pane_not_found', None, agents
+        if not all(pane.get(k)==scope[k] for k in keys):
+            raise ValueError('native pane identity/cwd mismatch or Unknown')
+        try:
+            process = self.read_cli('pane','process-info','--pane',scope['pane_id'])['result']['process_info']
+        except ValueError as error:
+            if not _is_pane_not_found(error, 'cli:pane:process_info'):
+                raise
+            agents = self.read_cli('agent','list')['result']['agents']
+            if not isinstance(agents,list):
+                raise ValueError('native process/agent schema Unknown')
+            return 'pane_not_found', None, agents
+        agents = self.read_cli('agent','list')['result']['agents']
+        if process.get('pane_id')!=scope['pane_id'] or not isinstance(agents,list):
+            raise ValueError('native process/agent schema Unknown')
+        return 'present', process, agents
+
+    def _allowed_target_pids(self, source_scope, worktree):
+        if (self.scope.get('pane_id') and self.scope.get('pane_id') != source_scope.get('pane_id')
+                and self.scope.get('cwd') and _path_within(self.scope['cwd'], worktree)):
+            _, target_process, target_agents = self.sample(self.scope)
+            if not self.available(self.scope, target_process, target_agents):
+                raise ValueError('inspect: target pane in original worktree is not an available shell')
+            return {target_process['shell_pid']}
+        return set()
+
     @staticmethod
     def available(scope, process, agents):
         foreground = process.get('foreground_processes')
@@ -136,22 +266,39 @@ class NativeReplacement:
         request = source.get('replacement_intent',{}).get('native_request',{})
         scope = request.get('scope') or source.get('herdr',{})
         # 不用当前目标坐标替代原 source 坐标。
-        _, process, agents = self.sample(scope)
+        pane_state, process, agents = self._sample_source(scope)
         receipt=source.get('replacement_intent',{}).get('receipt',{})
         writer_pids=receipt.get('writer_pids') or source.get('herdr',{}).get('writer_pids')
         if not writer_pids and not self.failed_start(source):
             raise ValueError('inspect: original writer PID evidence Unknown')
         for pid in writer_pids or []:
-            if not isinstance(pid,int) or pid<=0:
+            if type(pid) is not int or pid<=0:
                 raise ValueError('inspect: invalid original writer PID')
             try:
                 os.kill(pid,0)
             except ProcessLookupError:
                 continue
+            except PermissionError:
+                raise ValueError('inspect: original writer PID still exists or was reused')
             raise ValueError('inspect: original writer PID still exists or was reused')
         selected = source['_selected']
         errors = mc.capability_errors(selected['agent'],selected['model'],selected['effort'],self.evidence)
-        if errors or not self.available(scope,process,agents):
+        if errors:
+            raise ValueError('inspect: source writer active or capability Unknown')
+        if pane_state == 'pane_not_found':
+            source_agent = request.get('agent_name') or source.get('herdr',{}).get('agent_name') or source.get('lane_id')
+            if any(a.get('pane_id')==scope['pane_id']
+                   or a.get('terminal_id')==scope['terminal_id']
+                   or (source_agent and a.get('name')==source_agent)
+                   for a in agents):
+                raise ValueError('inspect: original pane or agent still present in agent list')
+            worktree = source.get('worktree') or scope.get('cwd')
+            if not worktree:
+                raise ValueError('inspect: original worktree path Unknown')
+            allowed_pids = self._allowed_target_pids(scope, worktree)
+            if self.find_worktree_writers(worktree, allowed_pids):
+                raise ValueError('inspect: active writer detected in original worktree')
+        elif not self.available(scope,process,agents):
             raise ValueError('inspect: source writer active or capability Unknown')
         return dict(writer='exited',identity='match',capability='verified',gate='allowed')
 
