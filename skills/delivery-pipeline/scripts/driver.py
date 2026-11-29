@@ -64,35 +64,24 @@ FAILED = {"blocked", "integration_checks_failed"}
 MAX_REPAIRS = 2  # ADR-0012：两轮修复后重拆
 PLANNING_OWNERS = (("discovery", "wayfinder"), ("spec", "to-spec"), ("tickets", "to-tickets"))
 REMOTE_STEPS = ("push", "open_pr", "wait_ci", "merge", "finalize")
-PURPOSE_OUTPUT_MODE = {
-    "planning": "artifact",
-    "code": "commit",
-    "artifact": "artifact",
-    "checks": "checks",
-    "advisory": "artifact",
-}
-
-
 def resolve_ticket_output_mode(ticket, work_types) -> tuple[str | None, str | None]:
-    """按配置任务类型的用途推导未显式填写的 output_mode；配置中已删除该类型时返回 (None, error)。"""
+    """校验票面任务类型存在于配置中；output_mode 由票面显式指定（未填默认 commit）。"""
     task = ticket.get("task", "backend")
-    if work_types is not None:
-        if task not in work_types:
-            return None, f"task type not defined in config: {task}"
-        explicit = ticket.get("output_mode")
-        if explicit:
-            return explicit, None
-        return PURPOSE_OUTPUT_MODE[work_types[task]], None
-    return ticket.get("output_mode", "commit"), None
+    if work_types is not None and task not in work_types:
+        return None, f"task type not defined in config: {task}"
+    return ticket.get("output_mode") or "commit", None
 
 
-def resolve_checks_task(work_types) -> str | None:
-    """解析 whole-change testing 使用的任务类型：优先同名 testing（checks），否则取首个 checks 类型。"""
+def resolve_checks_task(work_types, plan=None) -> str | None:
+    """解析 whole-change testing 使用的任务类型：优先 plan.testing_task，其次同名 testing，否则交回 Agent 指定。"""
+    explicit = plan.get("testing_task") if isinstance(plan, (dict, MappingProxyType)) else None
+    if explicit:
+        if work_types is not None and explicit not in work_types:
+            return None
+        return explicit
     if work_types is None:
         return "testing"
-    if work_types.get("testing") == "checks":
-        return "testing"
-    return next((task for task, purpose in work_types.items() if purpose == "checks"), None)
+    return "testing" if "testing" in work_types else None
 
 
 def is_whole_change_testing(row, map_id: str) -> bool:
@@ -485,13 +474,14 @@ def decide(state) -> dict:
     # 4. whole-change testing → review
     testing_rows = [r for r in lanes.values() if is_whole_change_testing(r, d["map"])]
     if not testing_rows:
-        checks_task = resolve_checks_task(work_types)
+        checks_task = resolve_checks_task(work_types, d.get("plan"))
         if checks_task is None:
-            return act("halt", "halt:plan_change:missing-task:testing", kind="plan_change",
+            missing_name = d.get("plan", {}).get("testing_task") or "testing"
+            return act("halt", f"halt:plan_change:missing-task:{missing_name}", kind="plan_change",
                        label=HALT_CLASSES["plan_change"],
-                       reason="task type not defined in config: testing",
+                       reason=f"task type not defined in config: {missing_name}",
                        evidence=[f"{DRIVER_FILE}#plan"],
-                       options=["在配置中补回 checks 用途任务类型后重新 run"])
+                       options=["在计划中指定 testing_task 为现有任务类型后重新 run", "在配置中补回该任务类型后重新 run"])
         return act("dispatch", "dispatch:testing", task=checks_task, output_mode="checks",
                    lane_id=f"{d['map']}-testing", work_item=f"{d['map']}#testing",
                    strategy=thaw(d.get("test_strategy")))
@@ -765,8 +755,8 @@ def render(state, kind: str, preflight: str = '') -> str:
 
 # ---------- IO ----------
 
-def load_work_types() -> dict[str, str] | None:
-    """只读 CLI 配置的 task_id -> purpose 映射；配置缺失时返回 None（兼容无配置单测）。"""
+def load_work_types() -> dict[str, dict[str, str]] | None:
+    """只读 CLI 配置的任务目录（task_id -> {label, hint}）；配置缺失时返回 None（兼容无配置单测）。"""
     setup_scripts = str(SCRIPTS.parents[1] / "delivery-pipeline-setup" / "scripts")
     if setup_scripts not in sys.path:
         sys.path.insert(0, setup_scripts)
@@ -776,7 +766,7 @@ def load_work_types() -> dict[str, str] | None:
         return None
     doc = model_config.load_document(path)
     work = model_config.normalize_work_entries(doc)
-    return {task: entry["purpose"] for task, entry in work.items()}
+    return {task: {"label": entry["label"], "hint": entry["hint"]} for task, entry in work.items()}
 
 
 def load(map_dir: Path) -> dict:

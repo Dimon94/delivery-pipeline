@@ -29,9 +29,9 @@ Dispatch blocker。
 | design implementation | `design` | `commit` |
 | frontend implementation | `frontend` | `commit` |
 | backend/other implementation | `backend` | `commit` |
-| whole-change tests | `testing`（或配置中对应 `checks` 用途项） | `checks` |
+| whole-change tests | `plan.testing_task` 或同名 `testing` | `checks` |
 | code review | review 矩阵（见下） | `verdict` |
-| terminal fan-in（merger） | `integration`（CLI 配置未定义时取首个 `purpose=code` 的 work 项） | `integration` |
+| terminal fan-in（merger） | `integration`（CLI 配置未定义时取首个可用 work 项） | `integration` |
 
 review lane 无独立 work 项：用配置 `review.<scope>.standards` 的 `{agent, model, effort}`
 启动 worker，packet 携带该 scope 的两轴矩阵配置给 resolved code-review owner。

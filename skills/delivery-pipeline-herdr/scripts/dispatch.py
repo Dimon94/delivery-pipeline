@@ -386,9 +386,7 @@ def main() -> int:
             work = mc.normalize_work_entries(document)
             config_task = args.task
             if args.task == "integration" and args.output_mode == "integration" and "integration" not in work:
-                config_task = next(
-                    (t for t, entry in work.items() if entry["purpose"] == "code"), args.task
-                )
+                config_task = next(iter(work), args.task)
             plan = mc.resolve_plan(document, config_task,
                                    ticket_mode=args.ticket_mode, map_mode=args.map_mode,
                                    evidence=evidence, output_mode=args.output_mode)

@@ -96,7 +96,7 @@ def _check_v9_task_types():
             assert p.stdout.strip(), p.stderr
             return p.returncode, json.loads(p.stdout)
 
-        # S2：v9 新增 work.advisory-doc（purpose artifact），同候选改 modes 被拒且原字节不变。
+        # S2：v10 新增 work.advisory-doc，同候选改 modes 被拒且原字节不变。
         advisory = {
             'agent': 'pi',
             'model': 'provider/model',
@@ -104,7 +104,6 @@ def _check_v9_task_types():
             'fallbacks': [],
             'label': '咨询建议',
             'hint': '输出调研与方案建议文档',
-            'purpose': 'artifact',
         }
         added = copy.deepcopy(v9)
         added['work']['advisory-doc'] = copy.deepcopy(advisory)

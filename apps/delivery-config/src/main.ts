@@ -1,12 +1,12 @@
 import {reviewPreviewText} from './copy';
 import type {ReviewPreview} from './preview';
 import {pickerView,moveActive} from './picker';
-import {agentLabel,effortChangedText,modelSummary,modelLabel,toolOffText,bannerText,diffVerdict,effortLabel,copy,pickerCount,pickerUnavailable,pickerEfforts,applyTargetText,applyRefusalText,applyTriggerLabel,purposeLabel,lastRequiredPurposeText,taskTypeErrorText} from './copy';
+import {agentLabel,effortChangedText,modelSummary,modelLabel,toolOffText,bannerText,diffVerdict,effortLabel,copy,pickerCount,pickerUnavailable,pickerEfforts,applyTargetText,applyRefusalText,applyTriggerLabel,taskTypeErrorText} from './copy';
 import './style.css';
 import {guide,shouldRereadOnFocus,type GuideInput} from './guide';
 import {BoardView} from './board-view';
 
-import {budgetKeys,defaultBudget,type BudgetKey,Draft,settleProbe,cell,agentIds,TASK_PURPOSES,type TaskPurpose,type TaskTypeValidationError,type EffortChange,type Cell,type ModelTriple,type Config,type Evidence,type ItemStatus,type ApplyRefusal} from './draft';
+import {budgetKeys,defaultBudget,type BudgetKey,Draft,settleProbe,cell,agentIds,type TaskTypeValidationError,type EffortChange,type Cell,type ModelTriple,type Config,type Evidence,type ItemStatus,type ApplyRefusal} from './draft';
 import {Editor,type Snapshot,type Outcome} from './editor';
 import {instanceLabel,instanceTitle,isTestConfig,loadAppInfo,type AppInfo} from './appinfo';
 let appInfo:AppInfo|undefined;
@@ -20,8 +20,8 @@ let picker:{path:string;query:string;source?:string;active?:string}|undefined;
 let applyNotice:{from:string;reason:ApplyRefusal}|undefined;
 let applying:{from:string;selected:Set<string>}|undefined;
 type TaskDialogState =
- | {mode:'add';id:string;label:string;hint:string;purpose:TaskPurpose;agent:string;model:string;effort:string;error?:TaskTypeValidationError;errorPurpose?:TaskPurpose}
- | {mode:'edit';id:string;label:string;hint:string;purpose:TaskPurpose;error?:TaskTypeValidationError;errorPurpose?:TaskPurpose};
+ | {mode:'add';id:string;label:string;hint:string;agent:string;model:string;effort:string;error?:TaskTypeValidationError}
+ | {mode:'edit';id:string;label:string;hint:string;error?:TaskTypeValidationError};
 let taskDialog:TaskDialogState|undefined;
 let probeCounter=0;
 // 设置页与看板各占一个容器；启动先进看板（DD-668 T1），设置页照常读取，只是先隐藏。
@@ -137,7 +137,7 @@ function changeSummary(config:Config,path:string) {
   const meta=draft?draft.taskMeta(id,config):undefined;
   const metaChanged=draft&&Object.hasOwn(draft.snapshot.work,id)&&Object.hasOwn(draft.config.work,id)&&JSON.stringify(draft.taskMeta(id,draft.snapshot))!==JSON.stringify(draft.taskMeta(id,draft.config));
   const addedOrRemoved=draft&&(!Object.hasOwn(draft.snapshot.work,id)||!Object.hasOwn(draft.config.work,id));
-  const prefix=meta&&(metaChanged||addedOrRemoved)?`${meta.label}${meta.hint?`（${meta.hint}）`:''} · ${purposeLabel(meta.purpose)}；`:'';
+  const prefix=meta&&(metaChanged||addedOrRemoved)?`${meta.label}${meta.hint?`（${meta.hint}）`:''}；`:'';
   const addedTag=draft&&config===draft.config&&!Object.hasOwn(draft.snapshot.work,id)?`${copy.已新增} · `:'';
   return addedTag+prefix+ordered(cell(config,path));
  }
@@ -201,7 +201,6 @@ function taskDialogMarkup(locked:boolean) {
  const dialog=taskDialog;
  const isAdd=dialog.mode==='add';
  const title=isAdd?copy.新增任务类型:copy.编辑任务类型;
- const purposeOptions=TASK_PURPOSES.map(p=>`<option value="${p}" ${dialog.purpose===p?'selected':''}>${escape(purposeLabel(p))}</option>`).join('');
  let tripleFields='';
  if(dialog.mode==='add'){
   const choices=draft.agentChoices();
@@ -211,8 +210,8 @@ function taskDialogMarkup(locked:boolean) {
   const canPick=draft.canEdit().select;
   tripleFields=`<label class="task-dialog-field"><span>${copy.运行工具}</span><select data-task-field="agent" ${canPick?'':'disabled'}><option value="" ${!dialog.agent?'selected':''}>${copy.请选择}</option>${agentIds.map(a=>`<option value="${a}" ${dialog.agent===a?'selected':''} ${!enabledAgents.includes(a)?'disabled':''}>${escape(toolLabel(a))}</option>`).join('')}</select></label><label class="task-dialog-field"><span>${copy.模型}</span><select data-task-field="model" ${canPick&&models.length?'':'disabled'}><option value="" ${!dialog.model?'selected':''}>${copy.请选择}</option>${models.map(m=>`<option value="${escape(m)}" ${dialog.model===m?'selected':''}>${escape(modelLabel(m))}</option>`).join('')}</select></label><label class="task-dialog-field"><span>${copy.思考程度}</span><select data-task-field="effort" ${canPick&&efforts.length?'':'disabled'}><option value="" ${!dialog.effort?'selected':''}>${copy.请选择}</option>${efforts.map(e=>`<option value="${escape(e)}" ${dialog.effort===e?'selected':''}>${escape(effortLabel(e))}</option>`).join('')}</select></label>`;
  }
- const err=dialog.error?`<p class="task-dialog-error" role="alert">${escape(taskTypeErrorText(dialog.error,dialog.errorPurpose))}</p>`:'';
- return `<section class="task-dialog" role="dialog" aria-label="${escape(title)}"><h2>${escape(title)}</h2><div class="task-dialog-fields"><label class="task-dialog-field"><span>${copy.任务类型ID}</span><input data-task-field="id" value="${escape(dialog.id)}" placeholder="${escape(copy.任务类型ID示例)}" ${isAdd?'':'disabled'}></label><label class="task-dialog-field"><span>${copy.显示名称}</span><input data-task-field="label" value="${escape(dialog.label)}"></label><label class="task-dialog-field"><span>${copy.说明}</span><input data-task-field="hint" value="${escape(dialog.hint)}"></label><label class="task-dialog-field"><span>${copy.用途}</span><select data-task-field="purpose">${purposeOptions}</select></label>${tripleFields}</div>${err}<div class="task-dialog-actions"><button class="plain" id="cancel-task-dialog">${copy.取消}</button><button class="primary" id="submit-task-dialog">${isAdd?copy.添加:copy.保存}</button></div></section>`;
+ const err=dialog.error?`<p class="task-dialog-error" role="alert">${escape(taskTypeErrorText(dialog.error))}</p>`:'';
+ return `<section class="task-dialog" role="dialog" aria-label="${escape(title)}"><h2>${escape(title)}</h2><div class="task-dialog-fields"><label class="task-dialog-field"><span>${copy.任务类型ID}</span><input data-task-field="id" value="${escape(dialog.id)}" placeholder="${escape(copy.任务类型ID示例)}" ${isAdd?'':'disabled'}></label><label class="task-dialog-field"><span>${copy.显示名称}</span><input data-task-field="label" value="${escape(dialog.label)}"></label><label class="task-dialog-field"><span>${copy.选用提示}</span><input data-task-field="hint" value="${escape(dialog.hint)}" placeholder="${escape(copy.选用提示示例)}"></label>${tripleFields}</div>${err}<div class="task-dialog-actions"><button class="plain" id="cancel-task-dialog">${copy.取消}</button><button class="primary" id="submit-task-dialog">${isAdd?copy.添加:copy.保存}</button></div></section>`;
 }
 function render() {
  schedulePreview();
@@ -227,22 +226,22 @@ function render() {
   const meta=draft!.taskMeta(name);
   const removeCheck=draft!.canRemoveTaskType(name);
   const removeDisabled=locked||reading||!removeCheck.ok;
-  const removeTitle=!removeCheck.ok&&removeCheck.reason==='last_required_purpose'?lastRequiredPurposeText(removeCheck.purpose):'';
+  const removeTitle=!removeCheck.ok&&removeCheck.reason==='last_task_type'?copy.至少保留一个任务类型:'';
   const entry=config.work[name]!;
-  return `<div class="task-row ${rowClass(`work.${name}`)}" data-task-row="${escape(name)}"><span class="task-label"><span>${escape(meta.label)}${meta.hint?`<small class="task-hint">${escape(meta.hint)}</small>`:''}<span class="purpose-badge" data-purpose="${meta.purpose}">${escape(purposeLabel(meta.purpose))}</span>${queueChip(`work.${name}`)}<button class="plain task-action" data-edit-task="${escape(name)}" ${locked||reading?'disabled':''}>${copy.编辑}</button><button class="plain task-action task-remove" data-remove-task="${escape(name)}" ${removeDisabled?'disabled':''} ${removeTitle?`title="${escape(removeTitle)}"`:''}>${copy.删除}</button>${entry.agent&&entry.model&&entry.effort&&workIds.length>1?`<button class="plain apply-trigger" aria-label="${escape(applyTriggerLabel(meta.label))}" aria-haspopup="dialog" aria-expanded="false" data-apply-from="work.${escape(name)}">${copy.复制到其他工作}</button>`:''}</span></span>${fields(entry,`work.${name}`)}${foot(`work.${name}`,entry,takeoverText(`work.${name}`))}</div>${queueFields(config,`work.${name}`)}`;
+  return `<div class="task-row ${rowClass(`work.${name}`)}" data-task-row="${escape(name)}"><span class="task-label"><span>${escape(meta.label)}${meta.hint?`<small class="task-hint">${escape(meta.hint)}</small>`:''}${queueChip(`work.${name}`)}<button class="plain task-action" data-edit-task="${escape(name)}" ${locked||reading?'disabled':''}>${copy.编辑}</button><button class="plain task-action task-remove" data-remove-task="${escape(name)}" ${removeDisabled?'disabled':''} ${removeTitle?`title="${escape(removeTitle)}"`:''}>${copy.删除}</button>${entry.agent&&entry.model&&entry.effort&&workIds.length>1?`<button class="plain apply-trigger" aria-label="${escape(applyTriggerLabel(meta.label))}" aria-haspopup="dialog" aria-expanded="false" data-apply-from="work.${escape(name)}">${copy.复制到其他工作}</button>`:''}</span></span>${fields(entry,`work.${name}`)}${foot(`work.${name}`,entry,takeoverText(`work.${name}`))}</div>${queueFields(config,`work.${name}`)}`;
  }).join(''):'';
  const modeKeys=config?Object.keys(config.modes):[];
 
  app.innerHTML = `<header class="app-bar"><div class="app-brand">Delivery Pipeline</div><div class="app-location">${copy.设置模型设置}</div><div class="right"><button class="plain" id="btn-back-board">${copy.返回看板}</button><button class="plain" id="help">${copy.使用说明}</button></div></header><main class="frame"><div class="page-title"><div><h1>${copy.模型设置}</h1><p>${copy.调整每种工作使用的AI核对差异后保存}</p></div>${appInfoLoaded?`<span class="instance${isTestConfig(appInfo)?' test-config':''}" title="${escape(instanceTitle(appInfo))}">${escape(instanceLabel(appInfo))}</span>`:''}</div>${help?`<aside class="help-panel"><h2>${copy.使用说明}</h2><p>${copy.每行是一种工作依次显示运行工具模型和思考程度}</p><p>${copy.点模型格搜索或按来源选择备用会在主模型启动失败时依次接替}</p><p>${copy.改好后点击查看差异确认后保存新任务会使用新设置指定预设的任务和正}</p><p>${copy.遇到问题先按页面提示处理也可点击重新核对或打开诊断把结果交给AI}</p></aside>`:''}${guideCard()}${(!guideInput||reading)&&banner()?`<div class="notice${draft?.check.kind==='checked'||draft?.check.kind==='checking'||reading||kind==='saving'?' calm':''}" role="status">${escape(banner())}</div>`:''}${saved?`<div class="notice success" role="status">${escape(saved)}</div>`:''}${draft&&draft.attention()?`<div class="notice attention" role="status">${draft.attention()} ${copy.项设置需要处理其余} ${totalPaths-draft.attention()} ${copy.项可以正常使用}</div>`:''}${editor&&'retained' in editor.state&&editor.state.retained?`<aside class="notice"><h2>${copy.请人工核对后重新选择}</h2><p>${copy.当前页面以最新设置为起点上次修改仅供参考请逐项重新选择再查看差异}</p>${(editor.state.retained.changes()).map(p=>`<p>${escape(pathLabel(p))}：${copy.上次修改} ${escape(changeSummary((editor!.state as Extract<import('./editor').State,{kind:'draft'|'preview'}>).retained!.config,p))}；${copy.最新} ${escape(changeSummary(draft!.snapshot,p))}</p>`).join('')}</aside>`:''}${kind==='conflict'||kind==='uncertain'?`<aside class="notice"><h2>${kind==='conflict'?copy.设置已在别处更新:copy.保存结果待确认}</h2><p>${copy.修改还在请检查当前设置并人工核对不会自动重试或回滚}</p><button id="recover" ${reading?'disabled':''}>${kind==='conflict'?copy.读取最新设置并核对:copy.检查当前保存结果}</button></aside>`:''}${config?`<section class="work-section"><div class="section-label"><div><h2>${copy.工作模型}</h2><p>${copy.每种工作的当前设置}</p></div><button class="plain" id="add-task-type" ${locked||reading?'disabled':''}>＋ ${copy.新增任务类型}</button></div><div class="card"><div class="table-head"><span>${copy.工作}</span><div class="fields"><span>${copy.运行工具}</span><span>${copy.模型}</span><span>${copy.思考程度}</span></div></div>${workRows}</div></section><section class="review-section"><div class="section-label"><h2>${copy.结果检查}</h2><p>${copy.分别检查代码写法和需求完成情况}</p></div><div class="card"><div class="table-head"><span>${copy.检查}</span><div class="fields"><span>${copy.运行工具}</span><span>${copy.模型}</span><span>${copy.思考程度}</span></div></div>${['implementation','whole-change'].map((scope,i)=>`<section class="review-stage"><h3>${i?copy.整体交付:copy.实施结果} · ${i?copy.合并前看整体:copy.每张票写完后}</h3>${['standards','spec'].map(axis=>{const path=`review.${scope}.${axis}`;return `<div class="task-row ${rowClass(path)}"><span class="task-label"><span>${axis==='standards'?copy.代码规范:copy.需求符合度}<small class="task-hint">${axis==='standards'?copy.写法是否合规:copy.是否做到Spec的要求}</small>${queueChip(path)}</span></span>${fields(config.review[scope]![axis]!,path)}${foot(path,config.review[scope]![axis]!,takeoverText(path))}</div>${previewField(path)}${queueFields(config,path)}`;}).join('')}</section>`).join('')}</div></section>${budgetSection(config, Boolean(locked || reading || draft?.check.kind === 'checking'))}<details class="card read-only"><summary>${copy.其他设置仅查看}</summary><div class="readonly-body"><p class="compact-note">${copy.由初始化助手维护}${modeKeys.length} ${copy.组预设仅在任务明确指定时使用}</p>${modeKeys.length?`<div class="readonly-presets">${modeKeys.map(name=>`<div class="readonly-preset"><span class="preset-name">${escape(name)}</span></div>`).join('')}</div>`:`<p class="compact-note">${copy.没有命名预设}</p>`}</div></details>`:''}<footer class="footer"><span class="footer-status">${config?`${draft!.changes().length} ${copy.项修改待确认}`:copy.请按页面提示完成设置}</span>${config?`<button class="plain" id="refresh" ${draft!.check.kind==='checking'?'disabled':''}>${copy.重新核对}</button><button class="plain" id="undo" ${!draft!.changes().length?'disabled':''}>${copy.撤销修改}</button><button class="primary" id="diff" ${!draft!.changes().length?'disabled':''}>${copy.查看差异}</button>`:''}<button class="plain" id="reload" ${reading?'disabled':''}>${copy.重新读取}</button><button class="text-button" id="diagnostic">${copy.打开诊断}</button></footer>${taskDialogMarkup(locked)}${reviewing&&draft?`<section class="diff-panel" role="dialog" aria-label="${copy.查看差异}"><h2>${copy.核对修改}</h2>${draft.changes().map(p=>`<article><h3>${escape(pathLabel(p))}</h3><p>${copy.原来}${escape(changeSummary(draft!.snapshot,p))}</p><p>${copy.现在}${escape(changeSummary(draft!.config,p))}</p></article>`).join('')}<p>${diffVerdict(draft.valid())}。${copy.确认后保存保存期间不能继续修改}</p><button class="plain" id="back">${copy.返回继续修改}</button><button class="primary" id="save" ${draft.valid()?'':'disabled'}>${copy.确认保存设置}</button></section>`:''}</main>`;
  document.querySelector('#add-task-type')?.addEventListener('click',()=>{
   closePicker();closeApply();
-  taskDialog={mode:'add',id:'',label:'',hint:'',purpose:'artifact',agent:'',model:'',effort:''};
+  taskDialog={mode:'add',id:'',label:'',hint:'',agent:'',model:'',effort:''};
   render();
  });
  document.querySelectorAll<HTMLButtonElement>('button[data-edit-task]').forEach(button=>button.addEventListener('click',()=>{
   closePicker();closeApply();
   const id=button.dataset.editTask!,meta=draft!.taskMeta(id);
-  taskDialog={mode:'edit',id,label:meta.label,hint:meta.hint,purpose:meta.purpose};
+  taskDialog={mode:'edit',id,label:meta.label,hint:meta.hint};
   render();
  }));
  document.querySelectorAll<HTMLButtonElement>('button[data-remove-task]').forEach(button=>button.addEventListener('click',()=>{
@@ -263,7 +262,6 @@ function render() {
   } else {
    el.addEventListener('change',()=>{
     if(!taskDialog)return;
-    if(field==='purpose'){taskDialog.purpose=el.value as TaskPurpose;return;}
     if(taskDialog.mode==='add'){
      if(field==='agent'){taskDialog.agent=el.value;taskDialog.model='';taskDialog.effort='';render();}
      else if(field==='model'){
@@ -279,13 +277,12 @@ function render() {
  document.querySelector('#submit-task-dialog')?.addEventListener('click',()=>{
   if(!taskDialog||!draft)return;
   if(taskDialog.mode==='add'){
-   const res=draft.addTaskType({id:taskDialog.id,label:taskDialog.label,hint:taskDialog.hint,purpose:taskDialog.purpose,agent:taskDialog.agent,model:taskDialog.model,effort:taskDialog.effort});
-   if(!res.ok){taskDialog.error=res.error;taskDialog.errorPurpose=undefined;render();return;}
+   const res=draft.addTaskType({id:taskDialog.id,label:taskDialog.label,hint:taskDialog.hint,agent:taskDialog.agent,model:taskDialog.model,effort:taskDialog.effort});
+   if(!res.ok){taskDialog.error=res.error;render();return;}
    saved='';effortNote=undefined;taskDialog=undefined;render();
   } else {
-   const currentPurpose=draft.taskMeta(taskDialog.id).purpose;
-   const res=draft.updateTaskTypeMeta(taskDialog.id,{label:taskDialog.label,hint:taskDialog.hint,purpose:taskDialog.purpose});
-   if(!res.ok){taskDialog.error=res.error;taskDialog.errorPurpose=res.error==='last_required_purpose'?currentPurpose:undefined;render();return;}
+   const res=draft.updateTaskTypeMeta(taskDialog.id,{label:taskDialog.label,hint:taskDialog.hint});
+   if(!res.ok){taskDialog.error=res.error;render();return;}
    saved='';effortNote=undefined;taskDialog=undefined;render();
   }
  });

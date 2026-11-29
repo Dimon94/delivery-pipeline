@@ -1,26 +1,23 @@
 import {pickerUnavailable} from './copy';
 export type ModelTriple = {agent: string; model: string; effort: string};
 export type Cell = ModelTriple & {fallbacks?:ModelTriple[]; candidates?:ModelTriple[]};
-export const TASK_PURPOSES = ['planning','code','artifact','checks','advisory'] as const;
-export type TaskPurpose = typeof TASK_PURPOSES[number];
-export const REQUIRED_PURPOSES: readonly TaskPurpose[] = ['planning','code','checks'];
 export const RESERVED_TASK_IDS = new Set(['review','map','all']);
-export type TaskTypeMeta = {label:string; hint:string; purpose:TaskPurpose};
-export type WorkCell = Cell & Partial<TaskTypeMeta>;
-export type TaskTypeValidationError = 'invalid_id'|'reserved_id'|'duplicate_id'|'empty_label'|'invalid_purpose'|'last_required_purpose';
-export type AddTaskTypeInput = {id:string; label:string; hint?:string; purpose:TaskPurpose; agent?:string; model?:string; effort?:string; fallbacks?:ModelTriple[]};
+export type TaskTypeMeta = {label:string; hint:string};
+export type WorkCell = Cell & Partial<TaskTypeMeta> & {purpose?:string};
+export type TaskTypeValidationError = 'invalid_id'|'reserved_id'|'duplicate_id'|'empty_label'|'last_task_type';
+export type AddTaskTypeInput = {id:string; label:string; hint?:string; agent?:string; model?:string; effort?:string; fallbacks?:ModelTriple[]};
 export const DEFAULT_TASK_META: Record<string, TaskTypeMeta> = {
- planning: {label:'规划', hint:'拆需求、定方案', purpose:'planning'},
- design: {label:'设计', hint:'界面与交互', purpose:'code'},
- frontend: {label:'前端开发', hint:'写页面代码', purpose:'code'},
- backend: {label:'后端开发', hint:'写服务端代码', purpose:'code'},
- testing: {label:'测试', hint:'写测试并验证', purpose:'checks'},
- coordinator: {label:'协调', hint:'当前协调会话的推荐观测值', purpose:'advisory'},
- research: {label:'调研', hint:'独立调查与搜索', purpose:'artifact'},
- prototype: {label:'原型', hint:'设计原型与交互探索', purpose:'artifact'},
- integration: {label:'集成', hint:'逐票集成辅助', purpose:'code'},
- assistance: {label:'协助', hint:'内部辅助检索与实现', purpose:'advisory'},
- 'second-opinion': {label:'第二意见', hint:'咨询子代理', purpose:'advisory'},
+ planning: {label:'规划', hint:'拆需求、定方案'},
+ design: {label:'设计', hint:'界面与交互'},
+ frontend: {label:'前端开发', hint:'写页面代码'},
+ backend: {label:'后端开发', hint:'写服务端代码'},
+ testing: {label:'测试', hint:'写测试并验证'},
+ coordinator: {label:'协调', hint:'当前协调会话的推荐观测值'},
+ research: {label:'调研', hint:'独立调查与搜索'},
+ prototype: {label:'原型', hint:'设计原型与交互探索'},
+ integration: {label:'集成', hint:'逐票集成辅助'},
+ assistance: {label:'协助', hint:'内部辅助检索与实现'},
+ 'second-opinion': {label:'第二意见', hint:'咨询子代理'},
 };
 export type FallbackEdit = {kind:"add";item:ModelTriple}|{kind:"set";index:number;item:ModelTriple}|{kind:"move";index:number;to:number}|{kind:"promote";index:number}|{kind:"remove";index:number};
 export const budgetKeys = ["parallel", "max_turns"] as const;
@@ -57,9 +54,6 @@ export const work = ['planning','design','frontend','backend','testing'];
 export const reviewPaths = ['implementation','whole-change'].flatMap(s=>['standards','spec'].map(a=>`review.${s}.${a}`));
 export const paths = [...work.map(n=>`work.${n}`), ...reviewPaths];
 const TASK_ID_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
-function isValidPurpose(value:unknown):value is TaskPurpose {
- return typeof value==='string' && (TASK_PURPOSES as readonly string[]).includes(value);
-}
 function isValidLabel(value:unknown):boolean {
  if(typeof value!=='string')return false;
  const trimmed=value.trim();
@@ -94,16 +88,11 @@ export class Draft {
   const fallback=DEFAULT_TASK_META[id];
   const label=typeof entry?.label==='string'&&entry.label.trim()?entry.label:fallback?.label??id;
   const hint=typeof entry?.hint==='string'?entry.hint:fallback?.hint??'';
-  const purpose=isValidPurpose(entry?.purpose)?entry.purpose:fallback?.purpose??'advisory';
-  return {label,hint,purpose};
+  return {label,hint};
  }
- private purposeCount(purpose:TaskPurpose):number {
-  return this.workIds().filter(id=>this.taskMeta(id).purpose===purpose).length;
- }
- canRemoveTaskType(id:string):{ok:true}|{ok:false;reason:'last_required_purpose';purpose:TaskPurpose}|{ok:false;reason:'not_found'} {
+ canRemoveTaskType(id:string):{ok:true}|{ok:false;reason:'last_task_type'|'not_found'} {
   if(!Object.hasOwn(this.config.work,id))return {ok:false,reason:'not_found'};
-  const purpose=this.taskMeta(id).purpose;
-  if(REQUIRED_PURPOSES.includes(purpose)&&this.purposeCount(purpose)<=1)return {ok:false,reason:'last_required_purpose',purpose};
+  if(this.workIds().length<=1)return {ok:false,reason:'last_task_type'};
   return {ok:true};
  }
  addTaskType(input:AddTaskTypeInput):{ok:true}|{ok:false;error:TaskTypeValidationError} {
@@ -111,7 +100,6 @@ export class Draft {
   if(RESERVED_TASK_IDS.has(input.id))return {ok:false,error:'reserved_id'};
   if(Object.hasOwn(this.config.work,input.id))return {ok:false,error:'duplicate_id'};
   if(!isValidLabel(input.label))return {ok:false,error:'empty_label'};
-  if(!isValidPurpose(input.purpose))return {ok:false,error:'invalid_purpose'};
   this.config.work[input.id]={
    agent:input.agent??'',
    model:input.model??'',
@@ -119,7 +107,6 @@ export class Draft {
    fallbacks:structuredClone(input.fallbacks??[]),
    label:input.label.trim(),
    hint:(input.hint??'').trim(),
-   purpose:input.purpose,
   };
   return {ok:true};
  }
@@ -128,21 +115,15 @@ export class Draft {
   const current=this.taskMeta(id);
   const label=patch.label!==undefined?patch.label:current.label;
   const hint=patch.hint!==undefined?patch.hint:current.hint;
-  const purpose=patch.purpose!==undefined?patch.purpose:current.purpose;
   if(!isValidLabel(label))return {ok:false,error:'empty_label'};
-  if(!isValidPurpose(purpose))return {ok:false,error:'invalid_purpose'};
-  if(purpose!==current.purpose&&REQUIRED_PURPOSES.includes(current.purpose)&&this.purposeCount(current.purpose)<=1){
-   return {ok:false,error:'last_required_purpose'};
-  }
   const entry=this.config.work[id]!;
   entry.label=label.trim();
   entry.hint=hint.trim();
-  entry.purpose=purpose;
   return {ok:true};
  }
  removeTaskType(id:string):{ok:true}|{ok:false;error:TaskTypeValidationError} {
   const res=this.canRemoveTaskType(id);
-  if(!res.ok)return {ok:false,error:res.reason==='last_required_purpose'?'last_required_purpose':'invalid_id'};
+  if(!res.ok)return {ok:false,error:res.reason==='last_task_type'?'last_task_type':'invalid_id'};
   delete this.config.work[id];
   return {ok:true};
  }
@@ -182,7 +163,6 @@ export class Draft {
    fallbacks:entry.fallbacks??[],
    label:meta.label,
    hint:meta.hint,
-   purpose:meta.purpose,
   };
  }
  changes() {
@@ -196,8 +176,8 @@ export class Draft {
  }
  candidate():Config {
  const result=structuredClone(this.config);
- if(typeof result.version==='number'&&result.version>=6&&result.version<=9){
-  result.version=9;
+ if(typeof result.version==='number'&&result.version>=6&&result.version<=10){
+  result.version=10;
   result.model_families??={};
   result.dispatch??={...defaultBudget};
   for(const id of Object.keys(result.work)){
@@ -205,7 +185,7 @@ export class Draft {
    const entry=result.work[id]!;
    entry.label=meta.label;
    entry.hint=meta.hint;
-   entry.purpose=meta.purpose;
+   delete entry.purpose;
    entry.fallbacks??=[];
   }
  }
@@ -286,7 +266,7 @@ export class Draft {
  }
  }
  valid() {
- if(!REQUIRED_PURPOSES.every(purpose=>this.purposeCount(purpose)>=1))return false;
+ if(this.workIds().length<1)return false;
  const key=(c:ModelTriple)=>JSON.stringify([c.agent,c.model,c.effort]);
  return this.changes().every(p=>{
  if(p.startsWith("dispatch.")){const value=this.config.dispatch![p.slice(9) as BudgetKey];return Number.isSafeInteger(value)&&value>0;}
@@ -297,7 +277,7 @@ export class Draft {
   // 删除任务类型不需要新能力证据
   if(!current)return true;
   const meta=this.taskMeta(id);
-  if(!isValidLabel(meta.label)||!isValidPurpose(meta.purpose))return false;
+  if(!isValidLabel(meta.label))return false;
   // 新增任务类型：主三元组及所有备用都必须在本次能力证据内
   if(!old){
    if(this.check.kind!=='checked')return false;

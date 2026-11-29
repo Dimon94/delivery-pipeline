@@ -39,14 +39,12 @@ def _v9_fixture() -> tuple[dict, dict, dict]:
         "fallbacks": [_identity("gpt-6.1-sol", "medium")],
         "label": "咨询建议",
         "hint": "输出调研与方案建议文档",
-        "purpose": "artifact",
     }
     doc["work"]["rust-service"] = {
         **_identity("gpt-6.1-sol", "high"),
         "fallbacks": [_identity("claude-opus-5-5", "medium")],
         "label": "Rust 服务",
         "hint": "写 Rust 服务端代码",
-        "purpose": "code",
     }
 
     capabilities = {
@@ -82,33 +80,31 @@ def check() -> None:
     doc, capabilities, envelope = _v9_fixture()
     assert m.validate_document(doc) == []
 
-    # 公开 task_purpose 接口：返回已定义项的 purpose，缺失项报错。
-    assert m.task_purpose(doc, "frontend") == "code"
-    assert m.task_purpose(doc, "advisory-doc") == "artifact"
-    try:
-        m.task_purpose(doc, "nonexistent-task")
-    except ValueError as err:
-        assert str(err) == "task type not defined in config: nonexistent-task", str(err)
-    else:
-        raise AssertionError("task_purpose unexpectedly succeeded for missing task")
+    # 公开 task_catalog 接口：返回纯文本目录（id / label / hint），无 purpose。
+    catalog = m.task_catalog(doc)
+    assert any(item == {"id": "advisory-doc", "label": "咨询建议", "hint": "输出调研与方案建议文档"} for item in catalog), catalog
+    assert all("purpose" not in item for item in catalog), catalog
 
     # 合法 v8 可选任务 research 也冻结 recovery_plan。
     v8_opt = m.apply_limits(m.valid_fixture(), m.DEFAULT_LIMITS.copy())
     v8_opt["work"]["research"] = m.triple(v8_opt["work"]["backend"])
     assert m.validate_document(v8_opt) == []
     res_v8 = m.resolve_plan(v8_opt, "research", output_mode="artifact")
-    assert res_v8["purpose"] == "artifact" and "recovery_plan" in res_v8, res_v8
+    assert "purpose" not in res_v8 and "recovery_plan" in res_v8, res_v8
     assert res_v8["recovery_plan"]["fallbacks"] == [], res_v8
 
-    # ST-5：内置 planning 被合法替换为唯一 planning 用途类型 plan-notes 时，默认 planning 入口按用途解析。
+    # 删除 planning 后，resolve_planning_task 显式报错并列出可用任务，不按用途猜测。
     doc_plan = copy.deepcopy(doc)
     doc_plan["work"]["plan-notes"] = doc_plan["work"].pop("planning")
     assert m.validate_document(doc_plan) == []
-    assert m.resolve_planning_task(doc_plan) == "plan-notes"
-    plan_entry = m.resolve_plan(doc_plan, "planning", output_mode="artifact", evidence=capabilities)
-    assert plan_entry["task"] == "plan-notes" and plan_entry["purpose"] == "planning", plan_entry
+    try:
+        m.resolve_planning_task(doc_plan)
+    except ValueError as err:
+        assert "task type not defined in config: planning" in str(err) and "plan-notes" in str(err), str(err)
+    else:
+        raise AssertionError("resolve_planning_task unexpectedly succeeded without planning")
 
-    # S6-1: advisory-doc (purpose=artifact) 返回主三元组、purpose=artifact、含 fallbacks 的 recovery_plan 且不套 modes。
+    # S6-1: advisory-doc 按 output_mode=artifact 返回主三元组、含 fallbacks 的 recovery_plan 且不套 modes。
     advisory_plan = m.resolve_plan(
         doc,
         "advisory-doc",
@@ -121,7 +117,7 @@ def check() -> None:
         "claude-opus-5-5",
         "high",
     ), advisory_plan
-    assert advisory_plan["purpose"] == "artifact", advisory_plan
+    assert "purpose" not in advisory_plan, advisory_plan
     assert advisory_plan["mode"] == "none" and advisory_plan["mode_name"] is None, advisory_plan
     assert advisory_plan["source"] == "work" and advisory_plan["capability"] == "verified", advisory_plan
     assert advisory_plan["recovery_plan"] == {
@@ -132,7 +128,7 @@ def check() -> None:
     }, advisory_plan
     assert advisory_plan["recovery_progress"] == {"current_index": None, "next_cursor": 0}, advisory_plan
 
-    # 非 code 用途即使传 output_mode=commit 也不套 modes。
+    # 任意任务类型在 output_mode=commit + ticket_mode=fast 下均按 modes.fast 覆盖（不再受 purpose 限制）。
     advisory_commit = m.resolve_plan(
         doc,
         "advisory-doc",
@@ -140,11 +136,11 @@ def check() -> None:
         ticket_mode="fast",
         evidence=capabilities,
     )
-    assert advisory_commit["mode"] == "none" and advisory_commit["mode_name"] is None
-    assert advisory_commit["model"] == "claude-opus-5-5" and advisory_commit["effort"] == "high"
-    assert advisory_commit["recovery_plan"]["source"] == "work"
+    assert advisory_commit["mode"] == "direct" and advisory_commit["mode_name"] == "fast"
+    assert advisory_commit["model"] == "gpt-6.1-mini" and advisory_commit["effort"] == "low"
+    assert advisory_commit["recovery_plan"]["source"] == "explicit_mode"
 
-    # S6-2: rust-service (purpose=code) 在 commit + ticket_mode=fast 下返回 modes.fast 三元组。
+    # S6-2: rust-service 在 commit + ticket_mode=fast 下返回 modes.fast 三元组。
     rust_fast = m.resolve_plan(
         doc,
         "rust-service",
@@ -157,7 +153,7 @@ def check() -> None:
         "gpt-6.1-mini",
         "low",
     ), rust_fast
-    assert rust_fast["purpose"] == "code", rust_fast
+    assert "purpose" not in rust_fast, rust_fast
     assert rust_fast["mode"] == "direct" and rust_fast["mode_name"] == "fast", rust_fast
     assert rust_fast["source"] == "ticket" and rust_fast["capability"] == "verified", rust_fast
     assert rust_fast["recovery_plan"] == {
@@ -174,27 +170,24 @@ def check() -> None:
     rust_artifact = m.resolve_plan(doc, "rust-service", output_mode="artifact", ticket_mode="fast")
     assert rust_artifact["mode"] == "none" and rust_artifact["model"] == "gpt-6.1-sol"
 
-    # S6-3: preview_review_choice 计入 rust-service(code) 厂商，不计 advisory-doc(artifact)。
+    # S6-3: preview_review_choice 按全部工作主模型计入厂商（advisory-doc 为 anthropic，触发 no_different_family）。
     preview_a = m.preview_review_choice(doc, envelope)
     assert preview_a["standards"] == {
-        "selected": _identity("claude-opus-5-5", "high"),
-        "selected_index": 1,
-        "outcome": "different",
-        "unrecognized": [],
-    }, preview_a
-
-    # 删掉内置 design/frontend，仅保留 backend(openai) 与 rust-service(anthropic) 作为 code；
-    # advisory-doc(artifact) 仍不影响写代码一方，而 rust-service 改 anthropic 后触发 no_different_family。
-    doc_b = copy.deepcopy(doc)
-    del doc_b["work"]["design"]
-    del doc_b["work"]["frontend"]
-    doc_b["work"]["rust-service"]["model"] = "claude-opus-5-5"
-    assert m.validate_document(doc_b) == []
-    preview_b = m.preview_review_choice(doc_b, envelope)
-    assert preview_b["standards"] == {
         "selected": _identity("gpt-6.1-sol", "high"),
         "selected_index": 0,
         "outcome": "no_different_family",
+        "unrecognized": [],
+    }, preview_a
+
+    # 移除 anthropic 的 advisory-doc 后，全部工作主模型为 openai，优先选另一家 anthropic。
+    doc_b = copy.deepcopy(doc)
+    del doc_b["work"]["advisory-doc"]
+    assert m.validate_document(doc_b) == []
+    preview_b = m.preview_review_choice(doc_b, envelope)
+    assert preview_b["standards"] == {
+        "selected": _identity("claude-opus-5-5", "high"),
+        "selected_index": 1,
+        "outcome": "different",
         "unrecognized": [],
     }, preview_b
 

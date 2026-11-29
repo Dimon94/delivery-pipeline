@@ -61,14 +61,12 @@ def _v9_config() -> tuple[dict, dict]:
         "fallbacks": [_identity("magpie/gpt-6.1-sol", "medium")],
         "label": "咨询建议",
         "hint": "输出调研与方案建议文档",
-        "purpose": "artifact",
     }
     doc["work"]["rust-service"] = {
         **_identity("magpie/gpt-6.1-sol", "high"),
         "fallbacks": [_identity("magpie/claude-opus-5-5", "medium")],
         "label": "Rust 服务",
         "hint": "写 Rust 服务端代码",
-        "purpose": "code",
     }
     assert mc.validate_document(doc) == [], mc.validate_document(doc)
 
@@ -185,12 +183,12 @@ def check() -> None:
         _write_config(home, doc)
 
         with patch.dict(os.environ, {"HOME": str(home), "MAGPIE_API_KEY": "fixture-only"}):
-            # ---------- S6-1: Driver 按用途推导 output_mode，artifact 不要求合同，code 要求合同 ----------
+            # ---------- S6-1: Driver 按票面显式 output_mode（默认 commit）派发，artifact 不要求合同，commit 要求合同 ----------
             map_s6 = root / "map-s6"
             _make_map(
                 map_s6,
                 [
-                    {"id": "T1", "wave": 1, "task": "advisory-doc", "deps": []},
+                    {"id": "T1", "wave": 1, "task": "advisory-doc", "output_mode": "artifact", "deps": []},
                     {"id": "T2", "wave": 1, "task": "rust-service", "ticket_mode": "fast", "deps": ["T1"]},
                 ],
             )
@@ -254,8 +252,8 @@ def check() -> None:
                 ],
             )
             assert adv_res["state"] == "created", adv_res
-            assert adv_calls[2]["role"] == "design", adv_calls[2]
-            assert adv_res["t3code"]["native_request"]["role"] == "design", adv_res
+            assert adv_calls[2]["role"] == "research", adv_calls[2]
+            assert adv_res["t3code"]["native_request"]["role"] == "research", adv_res
             assert (adv_res["agent"], adv_res["model"], adv_res["effort"]) == (
                 advisory_plan["agent"],
                 advisory_plan["model"],
@@ -392,7 +390,7 @@ def check() -> None:
             ), herdr_rust_row
             assert herdr_rust_row["recovery_plan"] == rust_fast_plan["recovery_plan"], herdr_rust_row
 
-            # delivery-dispatch preflight 与 resolve_plan 一致
+            # delivery-dispatch preflight 与 resolve_plan 一致（commit 下套 --mode）
             dd_cli = str(ROOT / "scripts/delivery-dispatch")
             pf = subprocess.run(
                 [dd_cli, "preflight", "advisory-doc", "rust-service", "--mode", "fast"],
@@ -401,18 +399,18 @@ def check() -> None:
             )
             assert pf.returncode == 0, (pf.stdout, pf.stderr)
             pf_rows = {row["task"]: row for row in map(json.loads, pf.stdout.splitlines())}
-            assert (pf_rows["advisory-doc"]["agent"], pf_rows["advisory-doc"]["model"], pf_rows["advisory-doc"]["effort"]) == (
-                advisory_plan["agent"],
-                advisory_plan["model"],
-                advisory_plan["effort"],
-            ), pf_rows
             assert (pf_rows["rust-service"]["agent"], pf_rows["rust-service"]["model"], pf_rows["rust-service"]["effort"]) == (
                 rust_fast_plan["agent"],
                 rust_fast_plan["model"],
                 rust_fast_plan["effort"],
             ), pf_rows
+            assert (pf_rows["advisory-doc"]["agent"], pf_rows["advisory-doc"]["model"], pf_rows["advisory-doc"]["effort"]) == (
+                rust_fast_plan["agent"],
+                rust_fast_plan["model"],
+                rust_fast_plan["effort"],
+            ), pf_rows
 
-            # ---------- S6-4: 删除同名 testing 键、另有一个 checks 类型时 whole-change testing 解析到该类型 ----------
+            # ---------- S6-4: 删除同名 testing 键时，plan.testing_task 显式指定 qa-checks 后 whole-change testing 使用该类型 ----------
             doc_checks = copy.deepcopy(doc)
             del doc_checks["work"]["testing"]
             doc_checks["work"]["qa-checks"] = {
@@ -420,7 +418,6 @@ def check() -> None:
                 "fallbacks": [],
                 "label": "质量验证",
                 "hint": "运行整票验收测试",
-                "purpose": "checks",
             }
             assert mc.validate_document(doc_checks) == [], mc.validate_document(doc_checks)
             _write_config(home, doc_checks)
@@ -438,6 +435,19 @@ def check() -> None:
                     }
                 },
             )
+            # 未指定 plan.testing_task 且配置无 testing 时 halt 交回 Agent 决策
+            a_test_halt = driver.run(map_s6)
+            assert a_test_halt["action"] == "halt" and "testing" in a_test_halt["args"]["reason"], a_test_halt
+
+            # 在 plan 中显式指定 testing_task="qa-checks" 后放行派发
+            d_s6 = json.loads((map_s6 / driver.DRIVER_FILE).read_text(encoding="utf-8"))
+            d_s6.pop("halt", None)
+            d_s6["plan"]["testing_task"] = "qa-checks"
+            new_sha = driver.plan_sha(d_s6["plan"])
+            d_s6["grant"]["plan_sha"] = new_sha
+            d_s6["test_strategy"]["scope_sha"] = new_sha
+            d_s6["scope"]["sha"] = new_sha
+            driver.write_json(map_s6 / driver.DRIVER_FILE, d_s6)
             a_test = driver.run(map_s6)
             assert a_test["action"] == "dispatch" and a_test["id"] == "dispatch:testing", a_test
             assert a_test["args"]["task"] == "qa-checks", a_test
@@ -509,13 +519,12 @@ def check() -> None:
             assert rec_res["state"] == "running" and rec_res["recovery_plan"] == advisory_plan["recovery_plan"], rec_res
 
             # ---------- Review R1 回归：ST-1/ST-2/ST-3/ST-6 及 merger/cleared-missing ----------
-            # ST-1：testing 重标为 code、另有 qa-checks 时，普通 testing/commit 票不跳过整体测试、不解除 HEAD 保护、计入贡献者。
+            # ST-1：普通 testing/commit 票不跳过整体测试、不解除 HEAD 保护、计入贡献者；plan.testing_task 可独立指向 qa-checks。
             doc_testing_code = copy.deepcopy(doc)
             doc_testing_code["work"]["qa-checks"] = copy.deepcopy(doc_testing_code["work"]["testing"])
-            doc_testing_code["work"]["testing"]["purpose"] = "code"
             assert mc.validate_document(doc_testing_code) == []
-            wt_testing_code = {k: v["purpose"] for k, v in mc.normalize_work_entries(doc_testing_code).items()}
-            p_t1 = {"tickets": [{"id": "T1", "task": "testing"}]}
+            wt_testing_code = {k: {"label": v["label"], "hint": v["hint"]} for k, v in mc.normalize_work_entries(doc_testing_code).items()}
+            p_t1 = {"tickets": [{"id": "T1", "task": "testing"}], "testing_task": "qa-checks"}
             d_t1 = driver._granted(plan=p_t1, integration_seen="seen")
             driver.grant_plan(d_t1, "plan-review")
             s_closed = driver._state(d_t1, driver.MAP, driver._lane("T1", "closed", role="testing"))
@@ -533,7 +542,7 @@ def check() -> None:
             contribs = [x["lane_id"] for x in lane_registry.collect_implementation_identities(contrib_rows, "base")]
             assert contribs == ["T1"], contribs
 
-            # ST-2 & merger：T3 对删除的 integration/commit 零原生调用报错；T3 与 Herdr merger 选首个 code 而非 artifact backend。
+            # ST-2 & merger：T3 对删除的 integration/commit 零原生调用报错；T3 与 Herdr merger 无 integration 键时回退首个工作项。
             work_dispatch = _load_module("work_dispatch_r1", ROOT / "skills/delivery-pipeline-t3code/scripts/work_dispatch.py")
             t3_calls = []
             def _t3_stub(method, payload):
@@ -554,9 +563,8 @@ def check() -> None:
             assert not t3_calls, t3_calls
 
             doc_merger = copy.deepcopy(doc)
-            doc_merger["work"]["backend"].update(purpose="artifact", model="magpie/claude-opus-5-5")
-            first_code = next(k for k, v in mc.normalize_work_entries(doc_merger).items() if v["purpose"] == "code")
-            doc_merger["work"][first_code]["model"] = "magpie/gpt-6.1-mini"
+            first_task = next(iter(mc.normalize_work_entries(doc_merger)))
+            doc_merger["work"][first_task]["model"] = "magpie/gpt-6.1-mini"
             assert mc.validate_document(doc_merger) == []
             t3_calls.clear()
             with patch.object(mc, "load_document", return_value=doc_merger), patch.object(lane_registry, "rows", return_value={}):
@@ -577,7 +585,7 @@ def check() -> None:
             herdr_merger_row, _ = lane_registry.read(herdr_merger_reg, "lane-merger")
             assert herdr_merger_row["model"] == "magpie/gpt-6.1-mini", herdr_merger_row
 
-            # ST-3：Codex App map 不受 CLI v9 改名 testing→qa-checks 影响。
+            # ST-3：Codex App map 不受 CLI v10 改名 testing→qa-checks 影响。
             _write_config(home, doc_checks)
             app_dir = root / "map-app"
             app_dir.mkdir()
@@ -597,7 +605,7 @@ def check() -> None:
             m_d = driver._granted(plan=m_plan)
             driver.grant_plan(m_d, "plan-review")
             m_s = driver._state(m_d, {**driver.MAP, "integration_branch": "feat"})
-            m_s["work_types"] = {k: v["purpose"] for k, v in mc.normalize_work_entries(doc).items()}
+            m_s["work_types"] = {k: {"label": v["label"], "hint": v["hint"]} for k, v in mc.normalize_work_entries(doc).items()}
             m_act = driver.decide(m_s)
             assert m_act["action"] == "dispatch_briefs" and m_act["args"].get("ticket_mode") == "fast", m_act
             seen_argv = []
@@ -612,7 +620,7 @@ def check() -> None:
             c_d = driver._granted(plan=c_plan)
             driver.grant_plan(c_d, "plan-review")
             c_s = driver._state(c_d, driver.MAP)
-            c_s["work_types"] = {k: v["purpose"] for k, v in mc.normalize_work_entries(doc_deleted).items()}
+            c_s["work_types"] = {k: {"label": v["label"], "hint": v["hint"]} for k, v in mc.normalize_work_entries(doc_deleted).items()}
             h1 = driver.decide(c_s)
             assert h1["action"] == "halt", h1
             c_s["driver"], _ = driver.apply(c_s, h1, "继续")

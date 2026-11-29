@@ -11,12 +11,11 @@ import lane_registry as registry
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'delivery-pipeline-setup/scripts'))
 import model_config
 
-PURPOSE_OUTPUTS = {
-    'planning': {'artifact': 'research'},
-    'code': {'commit': 'implementation', 'artifact': 'design'},
-    'artifact': {'artifact': 'design'},
-    'checks': {'checks': 'test'},
-    'advisory': {'artifact': 'design'},
+OUTPUT_ROLES = {
+    'commit': 'implementation',
+    'artifact': 'research',
+    'checks': 'test',
+    'integration': 'implementation',
 }
 ROW_FIELDS = {'lane_id', 'work_item', 'role', 'output_mode', 'base_commit', 'map', 'ticket_url',
               'wave', 'merges', 'off_chain_reason'}
@@ -42,15 +41,12 @@ class WorkDispatch:
         config = model_config.load_document(model_config.cli_config_path())
         work = model_config.normalize_work_entries(config)
         if kind == 'integration' and output == 'integration' and kind not in work:
-            config_task = next(
-                (t for t, entry in work.items() if entry['purpose'] == 'code'), kind
-            )
+            config_task = next(iter(work), kind)
         else:
             config_task = kind
         plan = model_config.resolve_plan(config, config_task, ticket_mode=ticket_mode, map_mode=map_mode,
                                          output_mode=output)
-        role = ('implementation' if kind == 'integration' and output == 'integration'
-                else PURPOSE_OUTPUTS.get(plan['purpose'], {}).get(output))
+        role = OUTPUT_ROLES.get(output)
         if role is None:
             raise ValueError('unsupported work type/output mode; formal review uses review_dispatch.py')
         frozen = model_config.freeze_overlay(plan)

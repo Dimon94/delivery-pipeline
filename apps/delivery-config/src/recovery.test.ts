@@ -23,7 +23,7 @@ for(const status of ['conflict','uncertain'] as const)test(`${status}保留完�
  expect(e.state.kind).toBe(status);expect(e.state.draft.config).toEqual(candidate);
  const expectedWork=Object.fromEntries(Object.entries(candidate.work).map(([id,cell])=>[id,{...cell,...DEFAULT_TASK_META[id],fallbacks:cell.fallbacks??[]}]));
  expect(e.recover({...e.state.base,base_hash:'observed',config:e.state.draft.candidate()})).toBe(true);
- expect(e.state.base.base_hash).toBe('observed');expect(e.state.draft.config).toEqual({...candidate, version:9, model_families:{}, dispatch:{parallel:4,max_turns:100}, work:expectedWork});expect(e.state.draft.changes()).toEqual([]);
+ expect(e.state.base.base_hash).toBe('observed');expect(e.state.draft.config).toEqual({...candidate, version:10, model_families:{}, dispatch:{parallel:4,max_turns:100}, work:expectedWork});expect(e.state.draft.changes()).toEqual([]);
  expect('retained' in e.state&&e.state.retained).toBeFalsy();
 });
 test('另一完整文档为新基线；旧完整列表只供参考；拒绝后仍保留参考',async()=>{

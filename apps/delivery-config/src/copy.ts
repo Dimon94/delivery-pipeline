@@ -214,41 +214,23 @@ export const copy = {
  "任务类型ID": "任务类型 ID",
  "任务类型ID示例": "如 advisory-doc（小写字母、数字和连字符）",
  "显示名称": "显示名称",
- "说明": "说明",
- "用途": "用途",
+ "选用提示": "选用提示（给 Agent 看）",
+ "选用提示示例": "如：需要第二意见、架构权衡或输出建议文档时使用",
+ "至少保留一个任务类型": "至少需保留一个任务类型",
  "编辑": "编辑",
  "添加": "添加",
  "保存": "保存",
  "已新增": "已新增",
  "已删除": "已删除",
- "用途规划": "规划",
- "用途写代码并提交": "写代码并提交",
- "用途产出文档": "产出文档",
- "用途测试验证": "测试验证",
- "用途只读咨询": "只读咨询",
  "没有命名预设": "当前没有命名预设。"
 };
-export const purposeLabels: Record<import('./draft').TaskPurpose, string> = {
- planning: copy.用途规划,
- code: copy.用途写代码并提交,
- artifact: copy.用途产出文档,
- checks: copy.用途测试验证,
- advisory: copy.用途只读咨询,
-};
-export function purposeLabel(purpose: import('./draft').TaskPurpose): string {
- return purposeLabels[purpose] ?? purpose;
-}
-export function lastRequiredPurposeText(purpose: import('./draft').TaskPurpose): string {
- return `至少需保留一个「${purposeLabel(purpose)}」类型`;
-}
-export function taskTypeErrorText(error: import('./draft').TaskTypeValidationError, purpose?: import('./draft').TaskPurpose): string {
+export function taskTypeErrorText(error: import('./draft').TaskTypeValidationError): string {
  switch (error) {
   case 'invalid_id': return '任务类型 ID 只能包含小写字母、数字和连字符，且不能有空格';
   case 'reserved_id': return '该 ID 为系统保留词，不能用作任务类型 ID';
   case 'duplicate_id': return '已存在相同 ID 的任务类型';
   case 'empty_label': return '请填写有效的显示名称';
-  case 'invalid_purpose': return '请选择有效的用途';
-  case 'last_required_purpose': return purpose ? lastRequiredPurposeText(purpose) : '至少需保留一个必需用途的任务类型';
+  case 'last_task_type': return copy.至少保留一个任务类型;
  }
 }
 export const STAGE_ORDER:readonly import('./board').Stage[]=['spec','tickets','implement','integrate','review','merge_review','merged'];

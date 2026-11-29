@@ -68,13 +68,18 @@ def check() -> None:
         code, first = _run(cli_path, "migrate")
         assert code == 0 and first["transport"] == "cli" and first["changed"] is True, first
         migrated = json.loads(cli_path.read_text(encoding="utf-8"))
-        assert migrated["version"] == 9
+        assert migrated["version"] == 10
         assert migrated["modes"] == v8["modes"]
         assert migrated["review"] == v8["review"]
         assert migrated["dispatch"] == v8["dispatch"]
         assert migrated["model_families"] == v8["model_families"]
         for task, meta in m.DEFAULT_TASK_META.items():
             assert migrated["work"][task] == {**v8["work"][task], **meta}
+
+        # 导出纯文本任务目录（供 Agent 自主选型）。
+        code, cat = _run(cli_path, "catalog")
+        assert code == 0 and isinstance(cat, list) and len(cat) == len(m.DEFAULT_TASK_META), cat
+        assert any(item == {"id": "planning", **m.DEFAULT_TASK_META["planning"]} for item in cat), cat
 
         v9_bytes = cli_path.read_bytes()
         v9_hash = hashlib.sha256(v9_bytes).hexdigest()
@@ -94,7 +99,7 @@ def check() -> None:
         assert app_path.read_bytes() == app_before
         assert json.loads(app_path.read_text(encoding="utf-8"))["version"] == 5
 
-        # S2（R1/DD-687）：v9 候选新增 work.advisory-doc（purpose artifact，三元组在本次 request_id 证据内），
+        # S2：v10 候选新增 work.advisory-doc（无 purpose），
         # apply 返回 applied，show 读回含全部字段且 modes 字节级不变；同一候选改 modes 被拒且原字节不变。
         advisory_entry = {
             "agent": "pi",
@@ -103,7 +108,6 @@ def check() -> None:
             "fallbacks": [],
             "label": "咨询建议",
             "hint": "输出调研与方案建议文档",
-            "purpose": "artifact",
         }
         custom = copy.deepcopy(migrated)
         custom["work"]["advisory-doc"] = copy.deepcopy(advisory_entry)
@@ -263,34 +267,33 @@ def check() -> None:
         assert res_s5_none_rej["status"] == "rejected" and res_s5_none_rej["error"]["code"] == "capability_unavailable", res_s5_none_rej
         assert cli_path.read_bytes() == s5_raw
 
-        # S3（R2）：删 frontend/design 通过；删最后一个 code/planning/checks 报错且 apply 拒绝不改字节。
+        # S3：可任意删除默认任务类型直到仅剩 1 个；清空 work 被拒且 apply 拒绝不改字节。
         minimal = copy.deepcopy(migrated)
-        del minimal["work"]["frontend"]
-        del minimal["work"]["design"]
+        for task in ("frontend", "design", "planning", "testing"):
+            del minimal["work"][task]
         assert m.validate_document(minimal) == []
         cli_path.write_text(json.dumps(minimal, indent=2) + "\n", encoding="utf-8")
         min_raw = cli_path.read_bytes()
         min_hash = hashlib.sha256(min_raw).hexdigest()
-        for task, purpose in (("backend", "code"), ("planning", "planning"), ("testing", "checks")):
-            broken = copy.deepcopy(minimal)
-            del broken["work"][task]
-            errors = m.validate_document(broken)
-            assert errors and any(purpose in err for err in errors), (task, purpose, errors)
-            code, res = _run(
-                cli_path,
-                "apply",
-                broken,
-                "--base-hash",
-                min_hash,
-                "--request-id",
-                "req-v9",
-                "--evidence",
-                str(ev_path),
-            )
-            assert code == 1 and res["status"] == "rejected", (task, res)
-            assert cli_path.read_bytes() == min_raw
+        empty_work = copy.deepcopy(minimal)
+        del empty_work["work"]["backend"]
+        errors = m.validate_document(empty_work)
+        assert errors, errors
+        code, res = _run(
+            cli_path,
+            "apply",
+            empty_work,
+            "--base-hash",
+            min_hash,
+            "--request-id",
+            "req-v9",
+            "--evidence",
+            str(ev_path),
+        )
+        assert code == 1 and res["status"] == "rejected", res
+        assert cli_path.read_bytes() == min_raw
 
-        # S4（R1）：非法 id、保留词、空/Unknown label、缺/多字段、非法 purpose 逐项拒绝且原文件不变。
+        # S4（R1）：非法 id、保留词、空/Unknown label、缺/多字段（含遗留 purpose）逐项拒绝且原文件不变。
         valid_entry = copy.deepcopy(migrated["work"]["planning"])
         invalid_cases: list[tuple[str, dict]] = []
         for bad_id in ("BadId", "bad id", "bad_id", "-leading", "trailing-"):
@@ -312,8 +315,8 @@ def check() -> None:
         doc_extra["work"]["planning"]["extra"] = True
         invalid_cases.append(("extra-field", doc_extra))
         doc_purpose = copy.deepcopy(migrated)
-        doc_purpose["work"]["planning"]["purpose"] = "invalid-purpose"
-        invalid_cases.append(("bad-purpose", doc_purpose))
+        doc_purpose["work"]["planning"]["purpose"] = "planning"
+        invalid_cases.append(("legacy-purpose-in-v10", doc_purpose))
 
         cli_path.write_text(json.dumps(migrated, indent=2) + "\n", encoding="utf-8")
         orig_raw = cli_path.read_bytes()
@@ -376,25 +379,24 @@ def check() -> None:
         assert code == 0 and applied["status"] == "applied" and applied["changed"] is True, applied
         saved = json.loads(cli_path.read_text(encoding="utf-8"))
         assert saved == v9_candidate
-        assert saved["version"] == 9
+        assert saved["version"] == 10
         assert saved["modes"] == v8["modes"]
         for task in ("design", "frontend", "backend", "testing"):
             assert saved["work"][task] == migrated["work"][task]
 
-        # R4 回归：setup configure 拒绝将已有 v9 配置降级回 v8，保留自定义目录。
+        # R4 回归：setup configure 拒绝将已有 v10 配置降级回 v8，保留自定义目录。
         v9_with_custom = copy.deepcopy(saved)
         v9_with_custom["work"]["advisory-doc"] = {
             **v9_with_custom["work"]["backend"],
             "label": "咨询建议",
             "hint": "调研与方案建议",
-            "purpose": "artifact",
         }
         cli_path.write_text(json.dumps(v9_with_custom, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         v9_hash = m.show(cli_path)["base_hash"]
         downgrade = m.configure(cli_path, v8, v9_hash, None, "req-downgrade")
         assert downgrade["status"] == "rejected" and downgrade["error"]["code"] == "invalid_candidate", downgrade
         readback_v9 = m.show(cli_path)["config"]
-        assert readback_v9["version"] == 9 and "advisory-doc" in readback_v9["work"], readback_v9
+        assert readback_v9["version"] == 10 and "advisory-doc" in readback_v9["work"], readback_v9
 
         # S4 回归：原始 JSON 中重复 work 键在 validate_path / show / load_document 均被拒绝。
         dup_path = root / "dup-work.json"

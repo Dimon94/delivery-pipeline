@@ -6,7 +6,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DEFAULT_TASK_META, type Config} from './draft';
 
-test('v7 页面改预算，确认后提交 v9 候选且保留原配置与新预算，新进程读取相同预算', async()=>{
+test('v7 页面改预算，确认后提交 v10 候选且保留原配置与新预算，新进程读取相同预算', async()=>{
  const dir=mkdtempSync(join(tmpdir(),'budget-ui-'));
  const config=join(dir,'config.json');
  const scripts=new URL('../../../skills/delivery-pipeline-setup/scripts/',import.meta.url).pathname;
@@ -41,7 +41,7 @@ test('v7 页面改预算，确认后提交 v9 候选且保留原配置与新预�
   button('save').click();await win.happyDOM.waitUntilComplete();
   const parsedOriginal=JSON.parse(original) as Config;
   const expectedWork=Object.fromEntries(Object.entries(parsedOriginal.work).map(([id,cell])=>[id,{...cell,...DEFAULT_TASK_META[id],fallbacks:cell.fallbacks??[]}]));
-  expect(applied).toEqual({...parsedOriginal,version:9,dispatch:{parallel:2,max_turns:7},work:expectedWork});
+  expect(applied).toEqual({...parsedOriginal,version:10,dispatch:{parallel:2,max_turns:7},work:expectedWork});
   expect(JSON.parse(readFileSync(config,'utf8')).dispatch).toEqual({parallel:2,max_turns:7});
  } finally {await win.happyDOM.close();rmSync(dir,{recursive:true,force:true});}
 });

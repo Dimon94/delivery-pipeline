@@ -304,8 +304,8 @@ def extract_schema_example(path: Path) -> dict:
 def check_model_contract() -> None:
     schema_doc = CORE / "references" / "model-config-schema.md"
     schema = extract_schema_example(schema_doc)
-    if schema.get("version") != 9 or schema.get("dispatch") != {"parallel": 4, "max_turns": 100}:
-        record("model config schema must show v9 dispatch defaults")
+    if schema.get("version") != 10 or schema.get("dispatch") != {"parallel": 4, "max_turns": 100}:
+        record("model config schema must show v10 dispatch defaults")
     if not {"work", "modes", "review"} <= set(schema):
         record("model config schema example must define work/modes/review")
     routing = CORE / "references" / "model-role-routing.md"
