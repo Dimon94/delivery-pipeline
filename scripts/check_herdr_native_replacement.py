@@ -161,7 +161,162 @@ def check():
         except ValueError: pass
         else: raise AssertionError('successful startup misclassified as positive startup failure')
         assert before==path.read_bytes()
+    check_closed_source_pane()
     # 不依赖外部 HERDR_ENV，所有 CLI 都是边界替身，不控制真实宿主。
     print('Herdr native boundary contract: pass (external CLI substitute only)')
+
+
+def check_closed_source_pane():
+    """DD-694：源 pane 返回 pane_not_found 时，在安全核验满足前提下允许新目标 pane 合法认领；其余异常 fail-close。"""
+    import json
+    import subprocess
+    retired = subprocess.Popen([sys.executable, '-c', 'pass'])
+    retired.wait()
+    evidence = {'pi': {'binary': True, 'models': {'A': ['high'], 'B': ['low']}}}
+    with tempfile.TemporaryDirectory() as td:
+        wt = Path(td) / 'wt-jb652'
+        wt.mkdir()
+        (wt / '.git').mkdir()
+        source_scope = dict(workspace_id='wAS', tab_id='wAS:t1', pane_id='wAS:pR',
+                            terminal_id='term-old', cwd=str(wt))
+        target_scope = dict(workspace_id='wAS', tab_id='wAS:t1', pane_id='wAS:pNEW',
+                            terminal_id='term-new', cwd=str(wt))
+        triple_a = dict(agent='pi', model='A', effort='high')
+        triple_b = dict(agent='pi', model='B', effort='low')
+        source_row = dict(
+            lane_id='jb-652-old', work_item='JB-652', role='backend',
+            runtime='herdr-pi-pane', state='blocked', output_mode='checks', mode=None,
+            worktree=str(wt), **triple_a,
+            recovery_plan=dict(plan_version=1, source='work', primary=triple_a, fallbacks=[triple_b]),
+            recovery_progress=dict(current_index=None, next_cursor=0),
+            herdr={**source_scope, 'agent_name': 'jb-652-old', 'writer_pids': [retired.pid]},
+        )
+
+        # 真实失败证据：pane process-info --pane wAS:pR 返回 pane_not_found。
+        proc_not_found = json.dumps(dict(
+            id='cli:pane:process_info',
+            error=dict(code='pane_not_found', message='pane not found'),
+        ))
+        get_not_found = json.dumps(dict(
+            id='cli:pane:get',
+            error=dict(code='pane_not_found', message='pane wAS:pR not found'),
+        ))
+
+        state = dict(mode='process_info_not_found', agents=[], target_busy=False)
+        def cli(*args):
+            if args == ('pane', 'get', 'wAS:pR'):
+                if state['mode'] == 'get_not_found':
+                    raise ValueError('native read Unknown: ' + get_not_found)
+                if state['mode'] == 'other_error':
+                    raise ValueError('native read Unknown: ' + json.dumps(
+                        dict(id='cli:pane:get', error=dict(code='internal_error', message='boom'))))
+                if state['mode'] == 'raw_text_error':
+                    raise ValueError('native read Unknown: pane_not_found')
+                return {'result': {'pane': source_scope}}
+            if args == ('pane', 'process-info', '--pane', 'wAS:pR'):
+                if state['mode'] == 'process_info_not_found':
+                    raise ValueError('native read Unknown: ' + proc_not_found)
+                if state['mode'] == 'wrong_id':
+                    raise ValueError('native read Unknown: ' + json.dumps(
+                        dict(id='cli:pane:list', error=dict(code='pane_not_found', message='pane not found'))))
+                raise AssertionError(f'unexpected process-info mode: {state["mode"]}')
+            if args == ('pane', 'get', 'wAS:pNEW'):
+                if state['mode'] == 'target_gone':
+                    raise ValueError('native read Unknown: ' + get_not_found)
+                return {'result': {'pane': target_scope}}
+            if args == ('pane', 'process-info', '--pane', 'wAS:pNEW'):
+                sh_pid = state.get('target_shell_pid', 888888)
+                fg = [dict(pid=999999, name='pi')] if state['target_busy'] else [dict(pid=sh_pid, name='zsh')]
+                return {'result': {'process_info': dict(pane_id='wAS:pNEW', shell_pid=sh_pid, foreground_processes=fg)}}
+            if args == ('agent', 'list'):
+                return {'result': {'agents': list(state['agents'])}}
+            raise AssertionError(args)
+
+        native = m.NativeReplacement(target_scope, evidence, read_cli=cli)
+
+        # 1. process-info 返回 pane_not_found（精确复现 JB-652-old-native-unavailable.json）-> 合法认领。
+        reg_path = Path(td) / 'registry-proc.md'
+        m.lane_registry.write(reg_path, source_row)
+        _, rev = m.lane_registry.read(reg_path, 'jb-652-old')
+        claimed = m.lane_registry.claim(reg_path, 'jb-652-old', rev, 'jb652-pane-closed', 'tool_or_model', native.observe)
+        assert claimed['model'] == 'B' and claimed['replacement_of'] == 'jb-652-old'
+
+        # 2. pane get 直接返回 pane_not_found -> 同样允许合法认领。
+        state['mode'] = 'get_not_found'
+        reg_get = Path(td) / 'registry-get.md'
+        m.lane_registry.write(reg_get, source_row)
+        _, rev = m.lane_registry.read(reg_get, 'jb-652-old')
+        claimed_get = m.lane_registry.claim(reg_get, 'jb-652-old', rev, 'jb652-pane-closed-get', 'tool_or_model', native.observe)
+        assert claimed_get['model'] == 'B' and claimed_get['replacement_of'] == 'jb-652-old'
+
+        # 3. 安全反例（全须 fail-close，registry 零写入）：
+        def assert_blocked(row_override=None, label=''):
+            p = Path(td) / f'fail-{label}.md'
+            r_in = row_override if row_override is not None else source_row
+            m.lane_registry.write(p, r_in)
+            _, rv = m.lane_registry.read(p, r_in['lane_id'])
+            before = p.read_bytes()
+            try:
+                m.lane_registry.claim(p, r_in['lane_id'], rv, f'f-{label}', 'tool_or_model', native.observe)
+            except ValueError:
+                assert p.read_bytes() == before, f'{label}: registry mutated on failure'
+            else:
+                raise AssertionError(f'{label}: expected fail-close')
+
+        # 3a. agent list 仍含原 pane / 原 terminal / 原 agent_name
+        state['mode'] = 'process_info_not_found'
+        for lbl, agent in [
+            ('agent-pane', dict(name='other', pane_id='wAS:pR', terminal_id='term-x')),
+            ('agent-term', dict(name='other', pane_id='wAS:pX', terminal_id='term-old')),
+            ('agent-name', dict(name='jb-652-old', pane_id='wAS:pX', terminal_id='term-x')),
+        ]:
+            state['agents'] = [agent]
+            assert_blocked(label=lbl)
+        state['agents'] = []
+
+        # 3b. writer_pids 仍有活进程，或缺失 writer_pids（且非 failed_start）
+        live_row = {**source_row, 'herdr': {**source_row['herdr'], 'writer_pids': [os.getpid()]}}
+        assert_blocked(live_row, label='live-pid')
+        nopid_row = {**source_row, 'herdr': {**source_scope, 'agent_name': 'jb-652-old'}}
+        assert_blocked(nopid_row, label='missing-pid')
+
+        # 3c. 原工作树存在活跃写者：真实子进程 cwd 在 worktree 内，以及 git index.lock（含 worktree gitdir 文件）存在
+        sleeper = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'], cwd=str(wt))
+        try:
+            assert_blocked(label='wt-live-proc')
+            # 若该进程正是新目标 pane 的空闲 shell，则合法放行；但目标 pane 忙碌时仍 fail-close。
+            state['target_shell_pid'] = sleeper.pid
+            reg_shell = Path(td) / 'registry-target-shell.md'
+            m.lane_registry.write(reg_shell, source_row)
+            _, rv = m.lane_registry.read(reg_shell, 'jb-652-old')
+            claimed_shell = m.lane_registry.claim(reg_shell, 'jb-652-old', rv, 'jb652-shell-ok', 'tool_or_model', native.observe)
+            assert claimed_shell['model'] == 'B'
+            state['target_busy'] = True
+            assert_blocked(label='wt-target-busy')
+            state['target_busy'] = False
+            state.pop('target_shell_pid', None)
+        finally:
+            sleeper.terminate()
+            sleeper.wait()
+        lock_file = wt / '.git' / 'index.lock'
+        lock_file.write_text('lock')
+        try:
+            assert_blocked(label='wt-git-lock')
+        finally:
+            lock_file.unlink()
+
+        # 3d. 非 pane_not_found 异常（internal_error、纯文本非 JSON、错误 id）严格 fail-close
+        for mode_name in ('other_error', 'raw_text_error', 'wrong_id'):
+            state['mode'] = mode_name
+            assert_blocked(label=mode_name)
+
+        # 3e. 新目标 pane 自身 pane_not_found 时 verify_target 仍严格 fail-close
+        state['mode'] = 'target_gone'
+        try:
+            native.verify_target('wAS:pNEW', claimed)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('verify_target accepted pane_not_found')
 
 if __name__=='__main__': check()
