@@ -897,16 +897,15 @@ def exec_fan_in(map_dir: Path, state, action) -> dict:
     if why:  # 走既有诊断修复链（ADR-0012）
         return {"state": "blocked", "blocked_reason": why}
     drift = {"scope_drift": "、".join(outside)} if outside else {}  # 越界只记偏差，合并评审页显示
-    if run_git(wt, "cherry-pick", commit).returncode != 0:
-        empty = (run_git(wt, "rev-parse", "-q", "--verify", "CHERRY_PICK_HEAD").returncode == 0
-                 and not run_git(wt, "diff", "--name-only", "--diff-filter=U").stdout.strip()
-                 and run_git(wt, "diff", "--cached", "--quiet").returncode == 0)
+    # 拣 lane 相对集成 HEAD 的完整提交链；改动已在 HEAD 中的提交按空提交丢弃，全丢即幂等收口。
+    start = run_git(wt, "rev-parse", "HEAD").stdout.strip()
+    if (run_git(wt, "merge-base", "--is-ancestor", commit, "HEAD").returncode != 0
+            and run_git(wt, "cherry-pick", "--empty=drop", f"HEAD..{commit}").returncode != 0):
         run_git(wt, "cherry-pick", "--abort")
-        if empty:
-            head = run_git(wt, "rev-parse", "HEAD").stdout.strip()
-            return {"state": "integrated", "integrated_commit": head, **drift}
         return {"state": "integration_conflict", "blocked_reason": "cherry-pick 冲突"}
     head = run_git(wt, "rev-parse", "HEAD").stdout.strip()
+    if head == start:
+        return {"state": "integrated", "integrated_commit": head, **drift}
     same = run_git(wt, "rev-parse", "HEAD^{tree}").stdout.strip() == run_git(wt, "rev-parse", f"{commit}^{{tree}}").stdout.strip()
     if not same:
         checks = (state["driver"].get("plan") or {}).get("focused_checks")
@@ -1500,6 +1499,17 @@ def _idempotent_fan_in_self_test() -> list[str]:
                 or git(repo, "rev-parse", "HEAD") != head2 or git(repo, "status", "--porcelain")
                 or run_git(repo, "rev-parse", "-q", "--verify", "CHERRY_PICK_HEAD").returncode == 0):
             failures.append(f"真实冲突应仍判 integration_conflict，got {conflict}")
+
+        # 4. JB-667：多提交 lane 的整条提交链都要落到集成分支，不能只拣最后一个提交。
+        git(tree, "reset", "-q", "--hard", head2)
+        for name in ("m1.txt", "m2.txt", "m3.txt"):
+            Path(tree, name).write_text("ok\n")
+            git(tree, "add", "--", name)
+            git(tree, "commit", "-qm", name)
+        multi = fan_in(git(tree, "rev-parse", "HEAD"), _brief("T1", writable=["m1.txt", "m2.txt", "m3.txt"], check=["git", "grep", "-q", "ok", "HEAD", "--", "m3.txt"]))
+        if (multi.get("state") != "integrated" or git(repo, "rev-list", "--count", f"{head2}..HEAD") != "3"
+                or git(repo, "ls-tree", "--name-only", "HEAD", "m1.txt", "m2.txt", "m3.txt") != "m1.txt\nm2.txt\nm3.txt"):
+            failures.append(f"多提交 lane 应整链集成，got {multi}")
     return failures
 
 

@@ -17,7 +17,7 @@ checks与 verdict 是执行真相源。
 
 1. 要求 terminal commit包含 base commit，且只承载 packet work item；无 commit 或 dirty 未说明时阻塞。
    所属壳仍启用逐票 review 时另验其 verdict 与 bundle。
-2. 在 Map Integration Worktree按 dependency order执行 `git cherry-pick "$TERMINAL_COMMIT"`。
+2. 在 Map Integration Worktree按 dependency order执行 `git cherry-pick --empty=drop "HEAD..$TERMINAL_COMMIT"`，带上 lane 的完整提交链。
    独立票模式不 cherry-pick，按 `integration-worktree-management.md` §独立票模式走本票 MR 与状态分段。
 3. 冲突时先判定能否语义合并（跨 lane 双实现按 spec/合同取舍）；解冲突后、`--continue` 前跑
    `git diff --check` 并 `grep -rn '<<<<<<<' <touched-files>`，确认零冲突标记残留；无法合并才
