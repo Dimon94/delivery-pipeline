@@ -7,10 +7,13 @@ import subprocess
 import sys
 import tempfile
 
+from dispatch_check import FAKE_HERDR as DISPATCH_HERDR, GOOD_MAP, fixture_config
+
 HERE = Path(__file__).resolve().parent
 RUN = HERE / "driver_run.py"
 sys.path.insert(0, str(HERE.parents[1] / "delivery-pipeline" / "scripts"))
 import driver  # noqa: E402
+import lane_registry  # noqa: E402
 
 FAKE = '''import json, sys
 args = sys.argv[1:]
@@ -74,6 +77,65 @@ def check_closeout(root: Path):
     receipt, closed = closeout(["w:p2"], {"w:p2": "other"})
     assert receipt["result"] == "close_pending" and not closed, receipt
     assert closeout([], {}) == ({"result": "closed"}, False)  # 已不在：幂等
+
+
+def check_review_dispatch(root: Path, integ: Path, base: dict):
+    """DD-695：以相对工作树根目录走 Driver → dispatch.py，替身只接管 Herdr I/O。"""
+    md = root / "map-review"
+    md.mkdir()
+    coord = {"tabs": [{"tab_id": "w1:t1", "label": "coord", "pane_count": 1, "workspace_id": "w1"}],
+             "panes": [{"pane_id": "w1:p1", "tab_id": "w1:t1", "workspace_id": "w1"}]}
+    (root / "state.json").write_text(json.dumps(coord))
+    (root / "herdr").write_text(f"#!{sys.executable}\n" + DISPATCH_HERDR)
+    (root / "watch").write_text("#!/bin/sh\nexit 0\n")
+    for name in ("herdr", "watch"):
+        (root / name).chmod(0o755)
+    _, evidence = fixture_config(root)
+    owner = root / ".agents" / "skills" / "code-review" / "SKILL.md"
+    owner.parent.mkdir(parents=True)
+    owner.write_text("---\nname: code-review\n---\n")
+    driver.write_json(md / "driver.json", {
+        **base, "dispatch": {"evidence": str(evidence)},
+        "transport": {"herdr": {"worktrees_root": "review-worktrees", "tab_prefix": "M1 评审"}},
+    })
+    map_registry = md / "registry.md"
+    head = driver.run_git(str(integ), "rev-parse", "HEAD").stdout.strip()
+    driver.persist_lanes(md, [
+        {"lane_id": "m1", "work_item": "m1", "role": "map", "state": "running", "output_mode": "none",
+         "integration_worktree_path": str(integ), "integration_branch": "map",
+         "base_commit": head, "_file": str(map_registry)},
+        {"lane_id": "T1", "work_item": "T1", "role": "backend", "state": "closed", "output_mode": "commit",
+         "map": "m1", "integrated_commit": head, "_file": str(md / "registry-T1.md")},
+        {"lane_id": "m1-testing", "work_item": "m1#testing", "role": "testing", "state": "closed",
+         "output_mode": "checks", "_file": None},
+    ])
+    map_registry.write_text(map_registry.read_text() + "\n## Coordinator Recovery\n" +
+                            GOOD_MAP.split("## Coordinator Recovery\n", 1)[1])
+    trace = root / "dispatch-result.json"
+    proxy = root / "trace-dispatch.py"
+    proxy.write_text(f"""import subprocess, sys
+from pathlib import Path
+result = subprocess.run([sys.executable, {str(HERE / 'dispatch.py')!r}, *sys.argv[1:]], capture_output=True, text=True)
+Path({str(trace)!r}).write_text(result.stdout)
+sys.stdout.write(result.stdout)
+sys.stderr.write(result.stderr)
+raise SystemExit(result.returncode)
+""")
+    env = {**os.environ, "HOME": str(root), "AGENTS_HOME": str(root / ".agents"), "TMPDIR": str(root),
+           "PATH": f"{root}:{os.environ['PATH']}", "DP_DISPATCH": str(proxy), "DP_LANE_WATCH": str(root / "watch"),
+           "HERDR_ENV": "1", "HERDR_WORKSPACE_ID": "w1", "HERDR_TAB_ID": "w1:t1", "HERDR_PANE_ID": "w1:p1"}
+    out = subprocess.run([sys.executable, str(RUN), "run", md.name], cwd=root, capture_output=True, text=True, env=env)
+    result = json.loads(out.stdout)
+    dispatched = json.loads(trace.read_text()) if trace.exists() else {}
+    assert (out.returncode, result["action"], dispatched.get("state")) == (0, "wait", "running"), (
+        f"DD-695 review: Driver exit={out.returncode}, action={result['id']}; dispatch={dispatched}")
+    row, _ = lane_registry.read(md / "registry-m1-review.md", "m1-review")
+    assert row["state"] == "running" and Path(row["worktree"]) == integ.resolve() / "review-worktrees" / "m1-review", row
+    assert [item["lane_id"] for item in row["review_plan"]["implementations"]] == ["T1"], row
+    assert row["review_plan"]["round_context"]["head"] == head, row
+    calls = [json.loads(line) for line in (root / "calls.jsonl").read_text().splitlines()]
+    assert sum(call[:2] == ["agent", "start"] for call in calls) == 1, calls
+    print("DD-695 review: Driver exit=0, action=wait, dispatch=running, Herdr agent start=1")
 
 
 def main():
@@ -145,6 +207,7 @@ def main():
         assert out.returncode == 0 and json.loads(out.stdout)["action"] == "wait", (out.returncode, out.stdout, out.stderr)
         msent = json.loads((md2 / "registry-T1-merger.md.args").read_text())
         assert "--merges" in msent and msent[msent.index("--merges") + 1] == "T1", msent
+        check_review_dispatch(root, integ, base)
         check_closeout(root)
     print("driver_run check: pass")
 

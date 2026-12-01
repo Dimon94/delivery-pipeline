@@ -23,7 +23,7 @@ Git 只 stage 语义相关路径,不用 git add .。
 </constraints>
 
 <forge>
-Issue、代码和 CI 归 GitHub,项目坐标 `Dimon94/delivery-pipeline`,操作走 `gh` CLI。约定见 repo://docs/agents/issue-tracker.md。
+Issue 归 Linear `Dawn` 团队（`DD`），代码、PR 和 CI 归 GitHub `Dimon94/delivery-pipeline`，GitHub 操作走 `gh` CLI。约定见 repo://docs/agents/issue-tracker.md。
 </forge>
 
 <done_definition>
@@ -45,7 +45,7 @@ Issue、代码和 CI 归 GitHub,项目坐标 `Dimon94/delivery-pipeline`,操作�
 
 ### Issue tracker
 
-Issue 归 GitHub(`Dimon94/delivery-pipeline`),操作用 `gh` CLI;`.scratch/` 只是 feature 工作区。详见 `docs/agents/issue-tracker.md`。
+创建、读取或更新 Issue 前，查 `docs/agents/issue-tracker.md`。
 
 ### Triage labels
 

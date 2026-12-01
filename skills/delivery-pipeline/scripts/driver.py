@@ -708,7 +708,8 @@ def apply(state, action, receipt) -> tuple[dict, list[dict]]:
                    "consume": {"consumed", "blocked"}}[kind]
         if receipt["state"] not in allowed:
             raise ValueError(f"{kind} 回执 state 非法")
-        extra = {k: receipt[k] for k in ("integrated_commit", "blocked_reason", "verdict", "scope_drift") if k in receipt}
+        extra = {k: receipt[k] for k in ("integrated_commit", "blocked_reason", "verdict", "scope_drift", "focused_checks")
+                 if k in receipt}
         lane_update(args["lane_id"], state=receipt["state"], **extra)
     elif kind == "closeout":
         if receipt["result"] not in ("closed", "close_pending"):
@@ -904,16 +905,16 @@ def exec_fan_in(map_dir: Path, state, action) -> dict:
         run_git(wt, "cherry-pick", "--abort")
         return {"state": "integration_conflict", "blocked_reason": "cherry-pick 冲突"}
     head = run_git(wt, "rev-parse", "HEAD").stdout.strip()
+    integrated = {"state": "integrated", "integrated_commit": head, **drift}
+    checks = (state["driver"].get("plan") or {}).get("focused_checks")
+    if not checks:
+        return {**integrated, "focused_checks": "skipped"}
     if head == start:
-        return {"state": "integrated", "integrated_commit": head, **drift}
+        return integrated
     same = run_git(wt, "rev-parse", "HEAD^{tree}").stdout.strip() == run_git(wt, "rev-parse", f"{commit}^{{tree}}").stdout.strip()
-    if not same:
-        checks = (state["driver"].get("plan") or {}).get("focused_checks")
-        if not checks:
-            return {"state": "integration_checks_failed", "integrated_commit": head, "blocked_reason": "focused checks 命令缺失"}
-        if subprocess.run(checks, shell=True, cwd=wt, capture_output=True).returncode != 0:
-            return {"state": "integration_checks_failed", "integrated_commit": head, "blocked_reason": "focused checks 失败"}
-    return {"state": "integrated", "integrated_commit": head, **drift}
+    if not same and subprocess.run(checks, shell=True, cwd=wt, capture_output=True).returncode != 0:
+        return {"state": "integration_checks_failed", "integrated_commit": head, "blocked_reason": "focused checks 失败"}
+    return integrated
 
 
 def exec_consume(map_dir: Path, state, action) -> dict:
@@ -992,7 +993,7 @@ def render_packet(state, action, transport_lines=()) -> str:
     """按 lane-registry §轻量交接派发模板确定性渲染 packet；缺字段写 Unknown。"""
     a = action["args"]
     ticket = next((t for t in state["driver"]["plan"]["tickets"] if t["id"] == a["work_item"]), {})
-    owner = ticket.get("owner") or {}
+    owner = a.get("owner") or ticket.get("owner") or {}
     get = lambda k: a.get(k) or ticket.get(k) or "Unknown"  # noqa: E731
     lines = [
         f"Lane ID：{a['lane_id']}",
@@ -1510,6 +1511,45 @@ def _idempotent_fan_in_self_test() -> list[str]:
         if (multi.get("state") != "integrated" or git(repo, "rev-list", "--count", f"{head2}..HEAD") != "3"
                 or git(repo, "ls-tree", "--name-only", "HEAD", "m1.txt", "m2.txt", "m3.txt") != "m1.txt\nm2.txt\nm3.txt"):
             failures.append(f"多提交 lane 应整链集成，got {multi}")
+
+        # DD-695：worker 从旧基线交付，与集成树合成新 tree，计划没有 focused_checks。
+        git(tree, "reset", "-q", "--hard", head2)
+        Path(tree, "next.txt").write_text("next\n")
+        git(tree, "add", "--", "next.txt")
+        git(tree, "commit", "-qm", "next")
+        start = git(repo, "rev-parse", "HEAD")
+        md = Path(tmp, "map")
+        md.mkdir()
+        granted = _granted()
+        granted["contracts"]["T1"] = _brief("T1", writable=["next.txt"],
+                                             check=["git", "grep", "-q", "next", "HEAD", "--", "next.txt"])
+        rows = [dict(MAP, integration_worktree_path=repo, _file=None),
+                _lane("T1", "terminal", head_commit=git(tree, "rev-parse", "HEAD"), worktree=tree, _file=None)]
+        write_json(md / DRIVER_FILE, granted)
+        persist_lanes(md, [dict(row) for row in rows])
+        after = run(md, executors={"closeout": lambda *_: {"result": "closed"}})
+        saved = load(md)
+        receipt = saved["driver"]["receipts"]["fan_in:T1"]
+        lane = saved["lanes"]["T1"]
+        if (after["id"], receipt["state"], receipt.get("focused_checks"), lane["state"], lane.get("focused_checks")) != (
+                "dispatch:T2", "integrated", "skipped", "closed", "skipped"):
+            failures.append(f"DD-695 fan-in: action={after['id']}, state={receipt['state']}, "
+                            f"focused_checks={receipt.get('focused_checks')}, lane={lane['state']}")
+        else:
+            print("DD-695 fan-in: action=dispatch:T2, state=integrated, focused_checks=skipped, lane=closed")
+
+        git(repo, "reset", "-q", "--hard", start)
+        configured = Path(tmp, "map-with-check")
+        configured.mkdir()
+        granted["plan"]["focused_checks"] = "false"
+        granted["grant"]["plan_sha"] = plan_sha(granted["plan"])
+        write_json(configured / DRIVER_FILE, granted)
+        persist_lanes(configured, rows)
+        action = run(configured)
+        lane = load(configured)["lanes"]["T1"]
+        if (action["id"], lane["state"], lane.get("blocked_reason")) != (
+                "dispatch:merger:T1", "integration_checks_failed", "focused checks 失败"):
+            failures.append(f"DD-695 已配置的检查失败仍应派 merger，got {action}, state={lane['state']}")
     return failures
 
 
