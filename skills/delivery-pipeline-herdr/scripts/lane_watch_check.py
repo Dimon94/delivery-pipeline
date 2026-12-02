@@ -9,6 +9,9 @@ import tempfile
 import time
 
 SCRIPT = Path(__file__).with_name('lane-watch.sh')
+CORE_DRIVER = SCRIPT.parents[2] / 'delivery-pipeline' / 'scripts' / 'driver.py'
+sys.path.insert(0, str(CORE_DRIVER.parent))
+import driver  # noqa: E402
 
 FAKE_HERDR = '''import json
 from pathlib import Path
@@ -46,6 +49,14 @@ elif args[:2] == ['agent', 'prompt']:
     assert args[2] == 'coordinator'
     with (root / 'prompts.jsonl').open('a') as stream:
         stream.write(json.dumps([int((root / 'count').read_text()), args[3]]) + '\\n')
+elif args[:2] == ['pane', 'list']:
+    panes = [] if (root / 'pane-closed').exists() else [{'pane_id': 'worker'}]
+    print(json.dumps({'result': {'panes': panes}}))
+elif args[:2] == ['agent', 'list']:
+    print(json.dumps({'result': {'agents': [{'pane_id': 'worker', 'name': 'fix'}]}}))
+elif args == ['pane', 'close', 'worker']:
+    (root / 'pane-closed').touch()
+    print(json.dumps({'result': {}}))
 else:
     raise SystemExit(2)
 '''
@@ -70,11 +81,11 @@ def prompts_of(root: Path):
     return [json.loads(line) for line in p.read_text().splitlines()]
 
 
-def run(root: Path):
+def run(root: Path, **env):
     return subprocess.run(
         ['bash', str(SCRIPT), 'worker', 'coordinator', 'lane', '测试 lane'],
         env={**os.environ, 'PATH': f'{root}:{os.environ["PATH"]}',
-             'LANE_WATCH_STATE_DIR': str(root)},
+             'LANE_WATCH_STATE_DIR': str(root), **env},
         capture_output=True, text=True, timeout=30,
     )
 
@@ -172,6 +183,85 @@ def case_driver_quiet_and_wake(root: Path):
     print('lane watcher: pass (driver wait silent, driver action wakes once)')
 
 
+def case_review_repair_wakes(root: Path, answer='pass'):
+    """DD-697：真实 watcher 和 Driver 消费终态，只有 pane 使用替身。"""
+    setup_case(root, ['worker idle'] * 6, jsonl_after=3)
+    repo, tree = root / 'integration', root / 'fix'
+    repo.mkdir()
+
+    def git(cwd, *args):
+        result = driver.run_git(str(cwd), *args)
+        result.check_returncode()
+        return result.stdout.strip()
+
+    git(repo, 'init', '-qb', 'map')
+    git(repo, 'config', 'user.name', 'Fixture')
+    git(repo, 'config', 'user.email', 'fixture@example.invalid')
+    git(repo, 'commit', '-qm', 'base', '--allow-empty')
+    git(repo, 'worktree', 'add', '-qb', 'fix', str(tree))
+    (tree / 'fix.txt').write_text('fixed\n')
+    git(tree, 'add', 'fix.txt')
+    git(tree, 'commit', '-qm', 'fix')
+    commit = git(tree, 'rev-parse', 'HEAD')
+    (root / 'marker').write_text(f'LANE_DONE lane {commit}')
+
+    plan = {'tickets': [{'id': 'T1'}]}
+    driver.write_json(root / 'driver.json', {
+        'map': 'm1', 'plan': plan, 'published': 'fixture', 'grant': {'plan_sha': driver.plan_sha(plan)},
+    })
+    driver.persist_lanes(root, [
+        {'lane_id': 'm1', 'role': 'map', 'state': 'running', 'integration_worktree_path': str(repo),
+         'integration_branch': 'map', '_file': None},
+        {'lane_id': 'T1', 'work_item': 'T1', 'role': 'backend', 'state': 'closed', '_file': None},
+        {'lane_id': 'testing', 'work_item': 'm1#testing', 'role': 'testing', 'state': 'closed', '_file': None},
+        {'lane_id': 'review', 'work_item': 'm1#review', 'role': 'review', 'output_mode': 'verdict',
+         'state': 'blocked', 'blocked_reason': '原审查门禁缺少整改证据', '_file': None},
+        {'lane_id': 'lane', 'work_item': 'm1', 'role': 'frontend', 'output_mode': 'commit', 'state': 'running',
+         'worktree': str(tree), 'branch': 'fix', 'herdr': {'pane_id': 'worker', 'agent_name': 'fix'},
+         '_file': str(root / 'registry-fix.md')},
+    ])
+
+    fixture_env = {**os.environ, 'HOME': str(root)}
+
+    def core(*args):
+        result = subprocess.run([sys.executable, str(CORE_DRIVER), *args], env=fixture_env,
+                                text=True, capture_output=True)
+        assert result.returncode == 0, result.stderr
+        return json.loads(result.stdout)
+
+    core('record', str(root), 'judge:diagnose:review:1', '{"lane_id":"lane"}')
+    assert core('decide', str(root))['action'] == 'wait'
+    result = run(root, HOME=str(root), LANE_WATCH_MAP_DIR=str(root),
+                 DP_DRIVER_RUN=str(SCRIPT.with_name('driver_run.py')))
+    assert result.returncode == 0, result.stderr
+    fix = driver.closeout.latest_rows(root)['lane']
+    next_action = core('decide', str(root))
+    prompts = prompts_of(root)
+    print(f"DD-697 fix: lane={fix['state']}, integrated={bool(fix.get('integrated_commit'))}, "
+          f"pane_closed={(root / 'pane-closed').exists()}, WAKE={len(prompts)}, "
+          f"next={next_action['args'].get('kind', next_action['action'])}", flush=True)
+    assert fix['state'] == 'closed' and fix['integrated_commit'] == git(repo, 'rev-parse', 'HEAD'), fix
+    assert (repo / 'fix.txt').read_text() == 'fixed\n' and (root / 'pane-closed').exists()
+    assert len(prompts) == 1 and 'WAKE: Driver Action' in prompts[0][1] and next_action['id'] in prompts[0][1], prompts
+
+    evidence = root / 'review-recheck.log'
+    evidence.write_text(f'原审查门禁复验结果 {answer}\n')
+    receipt = json.dumps({'answer': answer, 'evidence': str(evidence)})
+    core('record', str(root), next_action['id'], receipt)
+    after = core('run', str(root))
+    review = driver.closeout.latest_rows(root)['review']
+    assert json.loads((root / 'driver.json').read_text())['receipts'][next_action['id']]['evidence'] == str(evidence)
+    assert core('record', str(root), next_action['id'], receipt)['duplicate'] is True
+    assert core('signal', str(root), f'LANE_DONE lane {commit}') == {'signal': 'ignored'}
+    if answer == 'pass':
+        assert review['state'] == 'closed' and review['verdict'] == 'PASS', review
+        assert after['args']['kind'] == 'merge-review', after
+        print(f"DD-697 review: lane={review['state']}, verdict={review['verdict']}, next={after['args']['kind']}")
+    else:
+        assert review['state'] == 'blocked' and after['id'] == 'judge:diagnose:review:2', (review, after)
+        print(f"DD-697 review: lane={review['state']}, next={after['id']}")
+
+
 def case_blocked_wakes_once_then_resumes_for_done(root: Path):
     """worker 进入 blocked 时立刻边沿唤醒协调者一次，不重复刷屏，且继续监听直到 LANE_DONE。"""
     setup_case(root, ['running', 'approve?', 'approve?', 'resumed', 'LANE_DONE lane'])
@@ -195,6 +285,8 @@ def main():
             case_jsonl_commit_suffix_wakes,
             case_jsonl_sibling_lane_silent,
             case_driver_quiet_and_wake,
+            case_review_repair_wakes,
+            lambda root: case_review_repair_wakes(root, 'blocked'),
             case_blocked_wakes_once_then_resumes_for_done,
         )):
             root = base / f'case{i}'

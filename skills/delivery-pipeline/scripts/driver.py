@@ -382,6 +382,15 @@ def decide(state) -> dict:
     merging = {r.get("merges") for r in lanes.values() if r.get("role") == "integration"}
     for row in sorted(lanes.values(), key=lambda r: r["lane_id"]):
         lid, st, reason = row["lane_id"], row.get("state"), row.get("blocked_reason") or ""
+        if row.get("role") == "review" and st == "running" and row.get("repair_lane"):
+            repair = lanes.get(row["repair_lane"], {})
+            if repair.get("state") == "closed" and repair.get("integrated_commit"):
+                head = state.get("integration_head") or repair["integrated_commit"]
+                return act("judge", f"{lane_attempt_id('judge:review_recheck', row)}:{head}",
+                           weight="light", kind="review-recheck", lane_id=lid,
+                           repair_lane=repair["lane_id"], head=head, reason=reason,
+                           question="在当前集成 HEAD 按原审查门禁复验，交回复验结果与证据坐标",
+                           options=["pass", "blocked"], requires=["answer", "evidence"])
         if st in ("integration_conflict", "integration_checks_failed") and lid not in merging:
             return act("dispatch", f"dispatch:merger:{lid}", task="integration", output_mode="integration",
                        lane_id=f"{lid}-merger", merges=lid, work_item=row.get("work_item"))
@@ -672,6 +681,11 @@ def apply(state, action, receipt) -> tuple[dict, list[dict]]:
             if receipt["answer"] not in args["options"] or not receipt["evidence"]:
                 raise ValueError("轻判断必须从 options 选一项并附证据坐标")
             d.setdefault("judgements", {})[ident] = {"answer": receipt["answer"], "evidence": receipt["evidence"]}
+            if args.get("kind") == "review-recheck":
+                if receipt["answer"] == "pass":
+                    lane_update(args["lane_id"], state="terminal", verdict="PASS", blocked_reason=None)
+                else:
+                    lane_update(args["lane_id"], state="blocked", blocked_reason=receipt["evidence"])
         else:
             lid = args["lane_id"]
             if args["kind"] == "acceptance-diagnosis":
