@@ -43,8 +43,33 @@ elif args[:2] == ["tab", "create"]:
     save(); out({"tab": {"tab_id": tid}, "root_pane": {"pane_id": pid}})
 elif args[:2] == ["pane", "get"]:
     out({"pane": next(p for p in state["panes"] if p["pane_id"] == args[2])})
+elif args[:2] == ["pane", "read"]:
+    assert args[2:] == ["w1:p2", "--source", "visible"], args
+    if state.get("startup_prompt"):
+        print("› Ask anything\nHooks need review\n1 hook is new or changed.\n  enter confirm · esc skip")
+    else:
+        print("» Ask anything\n  100% context left")
+elif args[:2] == ["pane", "send-keys"]:
+    assert args[2:] == ["w1:p2", "esc"], args
+    state["startup_prompt"] = False
+    save(); out({})
+elif args[:2] == ["agent", "prompt"] and "accept_on" in state:
+    state["attempts"] = state.get("attempts", 0) + 1
+    if not state.get("startup_prompt") and state["attempts"] == state["accept_on"]:
+        state["received"] = args[3]
+    save(); out({})
+elif args[:2] == ["agent", "get"]:
+    out({"agent": {"name": args[2], "pane_id": "w1:p2", "agent": "codex", "agent_status": "idle"}})
+elif args[:2] == ["agent", "start"] and state.get("native_blocked"):
+    print('{"error":{"code":"agent_not_ready"}}', file=sys.stderr)
+    raise SystemExit(1)
 elif args[:2] == ["agent", "wait"]:
-    raise SystemExit(0 if state.get("working", True) else 1)
+    if "accept_on" in state:
+        assert args[3:] == ["--until", "working", "--timeout", "20000"], args
+    working = bool(state.get("received")) if "accept_on" in state else state.get("working", True)
+    if not working:
+        print('{"error":{"code":"timeout"}}', file=sys.stderr)
+    raise SystemExit(0 if working else 1)
 elif args[:2] in (["agent", "start"], ["agent", "prompt"], ["pane", "rename"], ["pane", "close"], ["workspace", "rename"]):
     out({})
 else:
@@ -246,6 +271,38 @@ def main() -> int:
         cx_start = next((c for c in calls if c[:2] == ["agent", "start"]), [])
         if result.returncode != 0 or f'projects.{json.dumps(wt_real)}.trust_level="trusted"' not in cx_start:
             failures.append(f"codex herdr dispatch omitted trust_level override: rc={result.returncode} start={cx_start}")
+
+        for scenario, startup_prompt, accept_on, expected in (
+            ("hook", True, 1, ["esc", "prompt"]),
+            ("plain", False, 1, ["prompt"]),
+            ("native-blocked", True, 1, ["esc", "prompt"]),
+            ("retry", False, 2, ["prompt", "esc", "prompt"]),
+            ("undelivered", False, None, ["prompt", "esc", "prompt"]),
+        ):
+            lane = f"dd696-{scenario}"
+            state = {**base, "startup_prompt": startup_prompt, "accept_on": accept_on,
+                     "native_blocked": scenario == "native-blocked"}
+            result, registry, calls = run(root, lane, state,
+                                          config_document=cx_doc, probe_evidence=cx_ev)
+            row, _ = lane_registry.read(registry, lane)
+            outcome = json.loads(result.stdout)
+            received = json.loads((root / "state.json").read_text()).get("received")
+            actions = ["esc" if c[:2] == ["pane", "send-keys"] else "prompt"
+                       for c in calls if c[:2] in (["pane", "send-keys"], ["agent", "prompt"])]
+            closed = any(c == ["pane", "close", "w1:p2"] for c in calls)
+            if accept_on is None:
+                ok = (result.returncode == 1 and row["state"] == "setup_blocked" and not received and closed
+                      and outcome.get("error_code") == "codex_first_prompt_unconfirmed"
+                      and "codex_first_prompt_unconfirmed" in row["blocker"] and "timeout" in row["blocker"])
+            else:
+                ok = (result.returncode == 0 and row["state"] == "running" and not closed
+                      and received == f"完整读取 {root / 'packet.md'} 并严格按其中全部指令执行。")
+            ok = ok and actions == expected and not any("--dangerously-bypass-hook-trust" in c for c in calls)
+            summary = f"DD-696 {scenario}: state={row['state']} received={bool(received)} keys={','.join(actions)}"
+            if ok:
+                print(f"PASS {summary}")
+            else:
+                failures.append(summary)
 
         # 11. 可视化短命名：自动补齐 Linear Issue 号、同步 workspace rename、超宽在 herdr 调用前拒绝。
         result, registry, calls = run(

@@ -23,6 +23,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -44,10 +45,26 @@ OWNER_RE = re.compile(r"^Owner[：:]\s*([^；;\s]+)", re.M)
 WATCHER = Path(os.environ.get("DP_LANE_WATCH", HERE / "lane-watch.sh"))
 TAB_CAPACITY = 4
 RUNTIME = {"pi": "herdr-pi-pane", "codex": "herdr-codex-pane", "claude": "herdr-claude-pane", "antigravity": "herdr-agy-pane"}
+CODEX_STARTUP_DIALOG = re.compile(
+    r"^[ \t]*(?:Hooks? (?:need review|approval)\b|Update available\b|Folder access\b|"
+    r"Background server has incompatible feature settings\b|Trust this folder\?)", re.I | re.M,
+)
+CODEX_COMPOSER = re.compile(r"^[ \t]*[›»](?:[ \t]|$)", re.M)
 
 
 class DispatchError(Exception):
-    pass
+    def __init__(self, message: str, *, code: str | None = None):
+        super().__init__(f"{code}: {message}" if code else message)
+        self.code = code
+
+
+class HerdrError(DispatchError):
+    def __init__(self, args: tuple[str, ...], detail: str):
+        super().__init__(f"herdr {' '.join(args[:2])} failed: {detail}")
+        try:
+            self.native_code = json.loads(detail)["error"]["code"]
+        except (TypeError, KeyError, json.JSONDecodeError):
+            self.native_code = None
 
 
 def load_module(name: str, path: Path):
@@ -131,12 +148,17 @@ def preflight(args) -> str | None:
     return lane_id.group(1).strip() if lane_id else "Unknown"
 
 
-def herdr(*args: str) -> dict:
+def herdr_output(*args: str) -> str:
     result = subprocess.run(["herdr", *args], text=True, capture_output=True)
     if result.returncode != 0:
-        raise DispatchError(f"herdr {' '.join(args[:2])} failed: {result.stderr.strip() or result.stdout.strip()}")
+        raise HerdrError(args, result.stderr.strip() or result.stdout.strip())
+    return result.stdout
+
+
+def herdr(*args: str) -> dict:
+    stdout = herdr_output(*args)
     try:
-        reply = json.loads(result.stdout) if result.stdout.strip() else {}
+        reply = json.loads(stdout) if stdout.strip() else {}
         if args[:2] == ("agent", "start") and (not isinstance(reply, dict) or not isinstance(reply.get("result"), dict)):
             raise DispatchError("inspect original start: native receipt Unknown")
         return reply
@@ -216,6 +238,54 @@ def write_registry(path: Path, row: dict) -> None:
 def wait_working(name: str) -> bool:
     return subprocess.run(["herdr", "agent", "wait", name, "--until", "working", "--timeout", "15000"],
                           capture_output=True).returncode == 0
+
+
+def codex_agent(name: str, pane_id: str) -> dict:
+    live = herdr("agent", "get", name).get("result", {}).get("agent", {})
+    if (live.get("name"), live.get("agent"), live.get("pane_id")) != (name, "codex", pane_id):
+        raise DispatchError(f"pane {pane_id} 的 Codex agent 身份未确认", code="codex_startup_not_ready")
+    return live
+
+
+def wait_codex_input(pane_id: str, *, retry: bool = False) -> None:
+    deadline = time.monotonic() + 30
+    escaped = False
+    while True:
+        screen = herdr_output("pane", "read", pane_id, "--source", "visible")
+        dialog = CODEX_STARTUP_DIALOG.search(screen)
+        composer = CODEX_COMPOSER.search(screen)
+        if not escaped and (dialog or retry):
+            herdr("pane", "send-keys", pane_id, "esc")
+            escaped = True
+        elif not dialog and composer:
+            return
+        if time.monotonic() >= deadline:
+            reason = "发送 Esc 后启动提示仍阻塞输入" if dialog else "等待输入框超时"
+            raise DispatchError(f"pane {pane_id} {reason}", code="codex_startup_not_ready")
+        time.sleep(0.2)
+
+
+def deliver_codex_prompt(name: str, pane_id: str, prompt: str, *, review: bool) -> None:
+    wait_codex_input(pane_id)
+    for attempt in range(2):
+        try:
+            herdr("agent", "prompt", name, prompt)
+            herdr("agent", "wait", name, "--until", "working", "--timeout", "20000")
+            return
+        except HerdrError as error:
+            if error.native_code not in {"timeout", "agent_blocked", "agent_not_ready"}:
+                raise
+            reason = error.native_code
+        if review:
+            raise DispatchError("inspect original review: working Unknown; preserve pane/packet, do not re-prompt",
+                                code="codex_first_prompt_unconfirmed")
+        if attempt == 0:
+            if codex_agent(name, pane_id).get("agent_status") == "working":
+                return
+            wait_codex_input(pane_id, retry=True)
+    subprocess.run(["herdr", "pane", "close", pane_id], capture_output=True)
+    raise DispatchError(f"pane {pane_id} 重投一次后仍未确认 Working（Herdr {reason}）",
+                        code="codex_first_prompt_unconfirmed")
 
 
 def main() -> int:
@@ -430,20 +500,29 @@ def main() -> int:
         if review is not None:
             row["herdr"].update(startup_state="launching", request_id=args.request_id, argv=argv)
             write_registry(registry, row)
-        reply = herdr(*argv[1:])
+        is_codex = plan["agent"] == "codex"
+        try:
+            reply = herdr(*argv[1:])
+        except HerdrError as error:
+            if not is_codex or review is not None or error.native_code != "agent_not_ready":
+                raise
+            codex_agent(name, pane["pane_id"])
         if review is not None:
             row["herdr"].update(startup_state="completed", receipt={"request_id":args.request_id, "native":reply})
             write_registry(registry, row)
         herdr("pane", "rename", pane["pane_id"], args.title)
         prompt = f"完整读取 {args.packet} 并严格按其中全部指令执行。"
-        herdr("agent", "prompt", name, prompt)
-        if not wait_working(name):
-            if review is not None:
-                raise DispatchError("inspect original review: working Unknown; preserve pane/packet, do not re-prompt")
+        if is_codex:
+            deliver_codex_prompt(name, pane["pane_id"], prompt, review=review is not None)
+        else:
             herdr("agent", "prompt", name, prompt)
             if not wait_working(name):
-                subprocess.run(["herdr", "pane", "close", pane["pane_id"]], capture_output=True)
-                raise DispatchError("agent did not reach working after one re-prompt")
+                if review is not None:
+                    raise DispatchError("inspect original review: working Unknown; preserve pane/packet, do not re-prompt")
+                herdr("agent", "prompt", name, prompt)
+                if not wait_working(name):
+                    subprocess.run(["herdr", "pane", "close", pane["pane_id"]], capture_output=True)
+                    raise DispatchError("agent did not reach working after one re-prompt")
         log = open(Path(os.environ.get("TMPDIR", "/tmp")) / f"lane-watch-{name}.log", "ab")
         watch_env = dict(os.environ)
         if args.map_registry != "none" and (Path(args.map_registry).parent / "driver.json").exists():
@@ -461,7 +540,10 @@ def main() -> int:
                 write_registry(registry, row)
             except (DispatchError, OSError):
                 pass
-        print(json.dumps({"lane_id": args.lane, "state": "setup_blocked", "error": str(error)}, ensure_ascii=False))
+        outcome = {"lane_id": args.lane, "state": "setup_blocked", "error": str(error)}
+        if isinstance(error, DispatchError) and error.code:
+            outcome["error_code"] = error.code
+        print(json.dumps(outcome, ensure_ascii=False))
         return 1
     print(json.dumps({"lane_id": args.lane, "state": "running", **row["herdr"]}, ensure_ascii=False))
     return 0
