@@ -123,7 +123,7 @@ test('DD-686 S2：新增 advisory-doc 后 candidate 为 version 10 含全部字�
  expect(d.changes()).toEqual(['work.advisory-doc']);
  expect(d.valid()).toBe(true);
  const cand=d.candidate();
- expect(cand.version).toBe(10);
+ expect(cand.version).toBe(11);
  expect(cand.work['advisory-doc']).toEqual({
   agent:'pi',
   model:'m2',
@@ -200,11 +200,37 @@ test('DD-686 S8：v8 加载后 changes 为空；改一格模型后 candidate 为
  expect(d.changes()).toEqual(['work.planning']);
  expect(d.valid()).toBe(true);
  const cand=d.candidate();
- expect(cand.version).toBe(10);
+ expect(cand.version).toBe(11);
  expect(cand.modes).toEqual(base.modes);
  expect(cand.work.planning).toMatchObject({label:'规划',hint:'拆需求、定方案',model:'m2'});
  expect(cand.work.design).toMatchObject({label:'设计',hint:'界面与交互'});
  expect(cand.work.frontend).toMatchObject({label:'前端开发',hint:'写页面代码'});
  expect(cand.work.backend).toMatchObject({label:'后端开发',hint:'写服务端代码'});
  expect(cand.work.testing).toMatchObject({label:'测试',hint:'写测试并验证'});
+});
+
+test('v11 模型组：新增组、绑定工作、引用保护与离线停用成员',()=>{
+ const base=v9Base();
+ const d=new Draft(base);
+ d.beginProbe('req-1');
+ d.acceptProbe(okEvidence);
+ expect(d.addGroup({
+  id:'coding-pool',
+  label:'主力编程池',
+  routing:'rotate',
+  members:[{agent:'pi',model:'m1',effort:'high'},{agent:'pi',model:'m2',effort:'medium'}],
+ })).toEqual({ok:true});
+ expect(d.bindTaskGroup('backend','coding-pool')).toEqual({ok:true});
+ expect(d.canRemoveGroup('coding-pool')).toEqual({ok:false,reason:'group_in_use',referrers:['backend']});
+ expect(d.removeGroup('coding-pool')).toEqual({ok:false,error:'group_in_use'});
+ expect(d.valid()).toBe(true);
+ const cand=d.candidate();
+ expect(cand.version).toBe(11);
+ expect(cand.work.backend).toEqual({group:'coding-pool',label:'后端开发',hint:'写服务端代码'} as unknown);
+ // 离线状态下仅停用组成员与改策略，无需新能力证据
+ const offline=new Draft(cand);
+ offline.editGroupMembers('coding-pool',{kind:'toggle_off',index:1});
+ expect(offline.updateGroup('coding-pool',{routing:'different_family'})).toEqual({ok:true});
+ expect(offline.valid()).toBe(true);
+ expect(offline.candidate().groups?.['coding-pool']?.off).toEqual([1]);
 });

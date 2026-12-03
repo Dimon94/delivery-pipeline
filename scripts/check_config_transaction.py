@@ -137,7 +137,7 @@ def check():
         assert process.returncode == 0, process.stdout
         assert json.loads(process.stdout) == {'migrated': str(path), 'transport': 'cli', 'default_mode': None, 'changed': True}
         actual = json.loads(path.read_bytes())
-        assert actual['version'] == 10 and actual['modes'] == {}
+        assert actual['version'] == 11 and actual['modes'] == {} and actual['groups'] == {}
         assert actual['work']['planning'] == {**legacy['roles']['planning'], 'fallbacks': [], **m.DEFAULT_TASK_META['planning']}
         assert actual['review']['whole-change']['spec'] == {**legacy['roles']['review'], 'candidates': []}
         # 并发及两种锁内顺序；迁移后读到新版允许零写入成功。
@@ -168,9 +168,9 @@ def check():
             assert configure.returncode in (0, 1), configure_out
             if configure.returncode == 0:
                 assert result['status'] == 'applied' and result['changed'] is True
-                expected_v10 = {**candidate, 'version': 10, 'model_families': {}, 'dispatch': {'parallel': 4, 'max_turns': 100},
+                expected_v11 = {**candidate, 'version': 11, 'groups': {}, 'model_families': {}, 'dispatch': {'parallel': 4, 'max_turns': 100},
                                 'work': m.normalize_work_entries(candidate)}
-                assert json.loads(path.read_bytes()) == expected_v10
+                assert json.loads(path.read_bytes()) == expected_v11
                 expected_writes = (1, 1)
             else:
                 assert result['status'] == 'rejected' and result['error']['code'] == 'base_conflict'

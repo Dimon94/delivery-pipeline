@@ -68,7 +68,8 @@ def check() -> None:
         code, first = _run(cli_path, "migrate")
         assert code == 0 and first["transport"] == "cli" and first["changed"] is True, first
         migrated = json.loads(cli_path.read_text(encoding="utf-8"))
-        assert migrated["version"] == 10
+        assert migrated["version"] == 11
+        assert migrated["groups"] == {}
         assert migrated["modes"] == v8["modes"]
         assert migrated["review"] == v8["review"]
         assert migrated["dispatch"] == v8["dispatch"]
@@ -379,12 +380,12 @@ def check() -> None:
         assert code == 0 and applied["status"] == "applied" and applied["changed"] is True, applied
         saved = json.loads(cli_path.read_text(encoding="utf-8"))
         assert saved == v9_candidate
-        assert saved["version"] == 10
+        assert saved["version"] == 11
         assert saved["modes"] == v8["modes"]
         for task in ("design", "frontend", "backend", "testing"):
             assert saved["work"][task] == migrated["work"][task]
 
-        # R4 回归：setup configure 拒绝将已有 v10 配置降级回 v8，保留自定义目录。
+        # R4 回归：setup configure 拒绝将已有 v11 配置降级回 v8，保留自定义目录。
         v9_with_custom = copy.deepcopy(saved)
         v9_with_custom["work"]["advisory-doc"] = {
             **v9_with_custom["work"]["backend"],
@@ -396,7 +397,7 @@ def check() -> None:
         downgrade = m.configure(cli_path, v8, v9_hash, None, "req-downgrade")
         assert downgrade["status"] == "rejected" and downgrade["error"]["code"] == "invalid_candidate", downgrade
         readback_v9 = m.show(cli_path)["config"]
-        assert readback_v9["version"] == 10 and "advisory-doc" in readback_v9["work"], readback_v9
+        assert readback_v9["version"] == 11 and "advisory-doc" in readback_v9["work"], readback_v9
 
         # S4 回归：原始 JSON 中重复 work 键在 validate_path / show / load_document 均被拒绝。
         dup_path = root / "dup-work.json"

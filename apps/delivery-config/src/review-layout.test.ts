@@ -215,6 +215,9 @@ test('诊断在页脚作为文字按钮，使用说明留顶栏，诊断可返�
  const before=doc.querySelector('button[data-path="work.frontend"][data-field="model"]')!.outerHTML;
  click('#diagnostic');expect(doc.querySelector('h1')!.textContent).toBe('独立诊断');
  expect(JSON.parse(doc.querySelector('pre')!.textContent!)).toEqual({file_state:'ready',config,base_hash:'hash',cells:{}});
+ const diagEvidence=doc.querySelector('pre[data-diagnostic="evidence"]');
+ expect(diagEvidence).not.toBeNull();
+ expect(JSON.parse(diagEvidence!.textContent!).sources).toBeDefined();
  click('#close-diagnostic');
  expect(doc.querySelector('button[data-path="work.frontend"][data-field="model"]')!.outerHTML).toBe(before);
 });

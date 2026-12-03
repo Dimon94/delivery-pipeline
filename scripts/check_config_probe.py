@@ -31,7 +31,10 @@ cases = [
     ({}, {}, oauth, 'official', 'https://api.anthropic.com', 'oauth'),
     ({'env': {'ANTHROPIC_BASE_URL': 'https://proxy.example'}}, {}, oauth, 'official', 'https://proxy.example', 'oauth'),
     ({'env': {'ANTHROPIC_BASE_URL': 'https://settings.example'}}, {'ANTHROPIC_BASE_URL': 'https://env.example'}, oauth, 'official', 'https://env.example', 'oauth'),
+    ({'env': {'ANTHROPIC_BASE_URL': 'http://127.0.0.1:18787/bili/https://api.anthropic.com'}}, {}, oauth, 'official', 'https://api.anthropic.com', 'oauth'),
+    ({'env': {'ANTHROPIC_BASE_URL': 'http://localhost:18787/bili/https://proxy.example/anthropic/'}}, {}, oauth, 'official', 'https://proxy.example/anthropic', 'oauth'),
     ({}, {'ANTHROPIC_BASE_URL': 'http://127.0.0.1:3425/v1'}, oauth, None, 'http://127.0.0.1:3425/v1', None),
+    ({}, {'ANTHROPIC_BASE_URL': 'http://127.0.0.1:3425/bili/https://api.anthropic.com'}, oauth, None, 'http://127.0.0.1:3425/bili/https://api.anthropic.com', None),
     ({}, {}, {'accessToken': secret, 'expiresAt': 99999}, None, 'https://api.anthropic.com', None),
     ({}, {}, {'expiresAt': 200000}, None, 'https://api.anthropic.com', None),
     ({}, {}, None, None, 'https://api.anthropic.com', None),
@@ -190,7 +193,16 @@ with tempfile.TemporaryDirectory() as directory:
             result = mc.collect_harnesses()['claude']
             assert result['route'] is None and '无法读取' in result['reason']
             assert secret not in json.dumps(result)
+        # 瞬时网络错误重试一次可恢复；持续超时给出明确且不泄露凭据的分类原因。
         import urllib.error
+        transient = [urllib.error.URLError(TimeoutError(secret)), io.BytesIO(json.dumps(claude_catalog).encode())]
+        with patch('urllib.request.urlopen', side_effect=transient):
+            result = mc.collect_harnesses()['claude']
+            assert result['route'] == 'official' and result['models'] == mc.claude_models(claude_catalog)
+        with patch('urllib.request.urlopen', side_effect=TimeoutError(secret)):
+            result = mc.collect_harnesses()['claude']
+            assert result['route'] is None and '超时' in result['reason']
+            assert secret not in json.dumps(result)
         with patch('urllib.request.urlopen', side_effect=urllib.error.HTTPError('https://example.invalid', 401, secret, {}, None)):
             result = mc.collect_harnesses()['claude']
             assert result['route'] is None and result['reason'] == login_reason
