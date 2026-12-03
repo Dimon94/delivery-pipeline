@@ -153,8 +153,14 @@ def lanes_by_item(lanes) -> dict:
     return out
 
 
-def item_done(rows) -> bool:
-    return any(r.get("state") in closeout.DONE for r in rows or ())
+def is_merger(row) -> bool:
+    return row.get("role") == "integration" and bool(row.get("merges"))
+
+
+def item_done(rows, integrated_mergers) -> bool:
+    return any(r.get("state") in closeout.DONE
+               and (not is_merger(r) or r["lane_id"] in integrated_mergers)
+               for r in rows or ())
 
 
 def map_row(lanes):
@@ -339,6 +345,7 @@ def decide(state) -> dict:
     tickets = sorted(d['plan']['tickets'], key=lambda t: (t.get('wave', 1), t['id']))
     by_item = lanes_by_item(lanes)
     receipts = d.get('receipts', {})
+    integrated_mergers = state.get("integrated_mergers", {})
     managed = {t['id']: t for t in tickets if brief_delivery.has_briefs(t) or 'scenario_check' in t}
 
     def current_scenario(item):
@@ -348,7 +355,7 @@ def decide(state) -> dict:
         if item in managed:
             return (brief_delivery.complete(managed[item], by_item.get(item, ()))
                     and receipts.get(current_scenario(item), {}).get('ok') is True)
-        return item_done(by_item.get(item))
+        return item_done(by_item.get(item), integrated_mergers)
 
     for item, ticket in managed.items():
         rows = by_item.get(item, ())
@@ -379,7 +386,8 @@ def decide(state) -> dict:
                        options=["按原因处理 pane 或树后把 lane 改回 consumed/integrated 再 run"])
 
     # 2. 失败处理
-    merging = {r.get("merges") for r in lanes.values() if r.get("role") == "integration"}
+    merging = {r["merges"] for r in lanes.values() if is_merger(r) and r.get("state") in ACTIVE}
+    merged = set(integrated_mergers.values())
     for row in sorted(lanes.values(), key=lambda r: r["lane_id"]):
         lid, st, reason = row["lane_id"], row.get("state"), row.get("blocked_reason") or ""
         if row.get("role") == "review" and st == "running" and row.get("repair_lane"):
@@ -391,9 +399,14 @@ def decide(state) -> dict:
                            repair_lane=repair["lane_id"], head=head, reason=reason,
                            question="在当前集成 HEAD 按原审查门禁复验，交回复验结果与证据坐标",
                            options=["pass", "blocked"], requires=["answer", "evidence"])
-        if st in ("integration_conflict", "integration_checks_failed") and lid not in merging:
-            return act("dispatch", f"dispatch:merger:{lid}", task="integration", output_mode="integration",
-                       lane_id=f"{lid}-merger", merges=lid, work_item=row.get("work_item"))
+        if st in ("integration_conflict", "integration_checks_failed") and lid not in merging and lid not in merged:
+            lane_id, ident = f"{lid}-merger", f"dispatch:merger:{lid}"
+            attempt = 1
+            while lane_id in lanes or ident in receipts:
+                attempt += 1
+                lane_id, ident = f"{lid}-merger-{attempt}", f"dispatch:merger:{lid}:{attempt}"
+            return act("dispatch", ident, task="integration", output_mode="integration", lane_id=lane_id,
+                       merges=lid, work_item=row.get("work_item"), base=state.get("integration_head"))
         if st == "blocked" and not any(k in reason for k in ("REVIEW_EXHAUSTED", "needs-decision")):
             repairs = int(row.get("repairs") or 0)
             if not reason:
@@ -475,7 +488,8 @@ def decide(state) -> dict:
                    questions=[{"ticket": t["id"], "question": t.get("question", "")} for t in pending_hitl])
 
     active = [r["lane_id"] for r in lanes.values()
-              if r.get("role") != "map" and (r.get("state") in ACTIVE or r.get("state") in FAILED)]
+              if r.get("role") != "map" and (r.get("state") in ACTIVE or r.get("state") in FAILED)
+              and not (r.get("state") == "integration_checks_failed" and r["lane_id"] in merged)]
     planned_done = all(done(t['id']) for t in tickets)
     if active or not planned_done:
         return act("wait", "wait", lanes=sorted(active))
@@ -807,6 +821,16 @@ def load(map_dir: Path) -> dict:
             if proc.returncode == 0 and proc.stdout.strip():
                 state['integration_head'] = proc.stdout.strip()
         seen, head = driver.get('integration_seen'), state.get('integration_head')
+        if head:
+            integrated_mergers = {}
+            for row in lanes.values():
+                if not is_merger(row) or row.get("state") not in closeout.DONE:
+                    continue
+                # 旧 integration 回执的 LANE_DONE 把集成 HEAD 记在 head_commit。
+                commit = row.get("integrated_commit") or row.get("head_commit")
+                if commit and run_git(wt, "merge-base", "--is-ancestor", commit, head).returncode == 0:
+                    integrated_mergers[row["lane_id"]] = row["merges"]
+            state["integrated_mergers"] = integrated_mergers
         if seen and head and seen != head:
             log = run_git(wt, 'log', '--format=%h %s', '-20', f'{seen}..{head}')
             state['integration_foreign'] = log.stdout.splitlines() if log.returncode == 0 else []
@@ -1305,12 +1329,60 @@ def self_test() -> int:
     failures += _idempotent_fan_in_self_test()
     failures += _repair_fan_in_self_test()
     failures += _head_guard_self_test()
+    failures += _merger_redispatch_self_test()
     failures += _planning_self_test()
     failures += _review_html_self_test()
     for f in failures:
         print("FAIL", f)
     print("driver self-test:", "fail" if failures else "pass", f"({len(_cases())} cases)")
     return 1 if failures else 0
+
+
+def _merger_redispatch_self_test() -> list[str]:
+    failures = []
+    with tempfile.TemporaryDirectory() as tmp:
+        repo, md = str(Path(tmp, "repo")), Path(tmp, "map")
+        md.mkdir()
+        git = brief_delivery.git
+        subprocess.run(["git", "init", "-qb", "integration", repo], check=True)
+        git(repo, "config", "user.name", "Fixture")
+        git(repo, "config", "user.email", "fixture@example.invalid")
+        git(repo, "commit", "-qm", "base", "--allow-empty")
+        base = git(repo, "rev-parse", "HEAD")
+        git(repo, "switch", "-qc", "rolled-back-merger")
+        git(repo, "commit", "-qm", "old merger", "--allow-empty")
+        rolled_back = git(repo, "rev-parse", "HEAD")
+        git(repo, "switch", "-q", "integration")
+        git(repo, "commit", "-qm", "other ticket", "--allow-empty")
+        head = git(repo, "rev-parse", "HEAD")
+
+        write_json(md / DRIVER_FILE, _granted(integration_seen=head, receipts={"dispatch:merger:T1": {}}))
+        merger = _lane("T1-merger", "closed", role="integration", output_mode="integration",
+                       work_item="T1", merges="T1", integrated_commit=rolled_back)
+        persist_lanes(md, [dict(MAP, integration_worktree_path=repo, _file=None),
+                           _lane("T1", "integration_conflict", _file=None), dict(merger, _file=None)])
+        action = decide(load(md))
+        args = action["args"]
+        result = (action["id"], args.get("lane_id"), args.get("base") == head)
+        if result != ("dispatch:merger:T1:2", "T1-merger-2", True):
+            failures.append(f"DD-699 回退后重派: action={result[0]}, lane={result[1]}, 当前基线={result[2]}")
+        else:
+            print(f"DD-699 回退后重派: action={result[0]}, lane={result[1]}, 当前基线={result[2]}")
+
+        state = load(md)
+        retry = dict(merger, lane_id="T1-merger-2", state="running", integrated_commit=None)
+        action = decide(dict(state, lanes={**state["lanes"], retry["lane_id"]: retry}))
+        if action["id"] != "wait":
+            failures.append(f"DD-699 重派运行中: 依赖票应等待，action={action['id']}")
+        else:
+            print("DD-699 重派运行中: action=wait")
+
+        for evidence in (dict(integrated_commit=base), dict(integrated_commit=None, head_commit=base)):
+            persist_lanes(md, [{**merger, **evidence, "_file": None}])
+            action = decide(load(md))
+            if action["id"] != "dispatch:T2":
+                failures.append(f"DD-699 合并提交仍可达: 应派依赖票，action={action['id']}")
+    return failures
 
 
 def _io_self_test() -> list[str]:
