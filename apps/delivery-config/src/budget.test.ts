@@ -41,7 +41,7 @@ test('v7 页面改预算，确认后提交 v10 候选且保留原配置与新预
   button('save').click();await win.happyDOM.waitUntilComplete();
   const parsedOriginal=JSON.parse(original) as Config;
   const expectedWork=Object.fromEntries(Object.entries(parsedOriginal.work).map(([id,cell])=>[id,{...cell,...DEFAULT_TASK_META[id],fallbacks:cell.fallbacks??[]}]));
-  expect(applied).toEqual({...parsedOriginal,version:10,dispatch:{parallel:2,max_turns:7},work:expectedWork});
+  expect(applied).toEqual({...parsedOriginal,version:11,groups:{},dispatch:{parallel:2,max_turns:7},work:expectedWork});
   expect(JSON.parse(readFileSync(config,'utf8')).dispatch).toEqual({parallel:2,max_turns:7});
  } finally {await win.happyDOM.close();rmSync(dir,{recursive:true,force:true});}
 });

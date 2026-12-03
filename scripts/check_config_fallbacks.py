@@ -24,7 +24,7 @@ def check():
         assert path.read_bytes()==raw
         assert run('migrate')[0]==0
         migrated=json.loads(path.read_text())
-        expected=copy.deepcopy(old);expected.update(version=10, model_families={}, dispatch={'parallel':4,'max_turns':100})
+        expected=copy.deepcopy(old);expected.update(version=11, groups={}, model_families={}, dispatch={'parallel':4,'max_turns':100})
         for task, c in expected['work'].items():
             c['fallbacks']=[]
             c.update(m.DEFAULT_TASK_META[task])

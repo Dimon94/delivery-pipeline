@@ -92,6 +92,7 @@ export const copy = {
   "复制指令": "复制指令",
   "重新读取": "重新读取",
   "独立诊断": "独立诊断",
+  "核对结果": "核对结果",
   "此页包含配置工具的机器结果不会修改配置": "此页包含配置工具的机器结果。不会修改配置。",
   "返回设置": "返回设置",
   "设置模型设置": "设置 › 模型设置",
@@ -222,8 +223,50 @@ export const copy = {
  "保存": "保存",
  "已新增": "已新增",
  "已删除": "已删除",
- "没有命名预设": "当前没有命名预设。"
+ "没有命名预设": "当前没有命名预设。",
+ "模型组": "模型组",
+ "模型组说明": "可复用的模型池，支持按顺序、轮换或跨厂商优先路由，供工作模型直接引用。",
+ "新增模型组": "新增模型组",
+ "编辑模型组": "编辑模型组",
+ "模型组ID": "模型组 ID",
+ "模型组ID示例": "如 coding-pool（小写字母、数字和连字符）",
+ "路由策略": "路由策略",
+ "策略顺序": "按顺序",
+ "策略轮换": "轮换",
+ "策略跨厂商": "跨厂商优先",
+ "添加成员": "添加成员",
+ "启用": "启用",
+ "停用": "停用",
+ "已停用": "已停用",
+ "直接配置模型": "直接配置模型",
+ "使用模型组": "使用模型组",
+ "模型组被引用": "仍有工作或模型组正在引用它，请先解绑再删除",
+ "没有模型组": "当前没有模型组。点击右上角新增后，可在工作模型中直接引用。",
+ "成员": "成员",
+ "个成员": "个成员",
+ "个启用": "个启用",
+ "无启用成员": "当前组内所有成员都已停用"
 };
+export const routingLabels: Record<import('./draft').GroupRouting, string> = {
+ order: copy.策略顺序,
+ rotate: copy.策略轮换,
+ different_family: copy.策略跨厂商,
+};
+export function routingLabel(routing: import('./draft').GroupRouting): string {
+ return routingLabels[routing] ?? routing;
+}
+export function groupErrorText(error: import('./draft').GroupValidationError): string {
+ switch (error) {
+  case 'invalid_id': return '模型组 ID 只能包含小写字母、数字和连字符，且不能有空格';
+  case 'reserved_id': return '该 ID 为系统保留词，不能用作模型组 ID';
+  case 'duplicate_id': return '已存在相同 ID 的模型组';
+  case 'empty_label': return '请填写有效的显示名称';
+  case 'invalid_routing': return '请选择有效的路由策略';
+  case 'empty_members': return '模型组至少需要包含一个成员';
+  case 'group_in_use': return copy.模型组被引用;
+  case 'cycle': return '模型组之间不能互相循环引用';
+ }
+}
 export function taskTypeErrorText(error: import('./draft').TaskTypeValidationError): string {
  switch (error) {
   case 'invalid_id': return '任务类型 ID 只能包含小写字母、数字和连字符，且不能有空格';

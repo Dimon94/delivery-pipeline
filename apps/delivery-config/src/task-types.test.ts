@@ -90,7 +90,7 @@ test('设置页 UI：新增纯文本任务类型、自由删除至仅剩一项�
   expect(doc.querySelector<HTMLButtonElement>('#save')!.disabled).toBe(false);
   click('#save');
   await new Promise(r=>setTimeout(r,30));
-  expect(savedCandidate!.version).toBe(10);
+  expect(savedCandidate!.version).toBe(11);
   expect(savedCandidate!.work['advisory-doc']).toEqual({
    agent:'pi',
    model:'magpie/auto/gpt-6.1-sol',
@@ -134,7 +134,7 @@ test('v8/v9 升级候选补齐 label/hint 并移除 purpose',()=>{
  d.setBudget('parallel',2);
  expect(d.changes()).toEqual(['dispatch.parallel']);
  const cand=d.candidate();
- expect(cand.version).toBe(10);
+ expect(cand.version).toBe(11);
  expect('purpose' in cand.work.research!).toBe(false);
  expect(cand.work.research?.hint).toBe('独立调查与搜索');
  expect('purpose' in cand.work.coordinator!).toBe(false);

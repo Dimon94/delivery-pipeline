@@ -15,6 +15,7 @@ from pathlib import Path
 
 _V9_TASK_PURPOSES: tuple[str, ...] = ("planning", "code", "artifact", "checks", "advisory")
 _V9_REQUIRED_PURPOSES: tuple[str, ...] = ("planning", "code", "checks")
+GROUP_ROUTINGS: tuple[str, ...] = ("order", "rotate", "different_family")
 RESERVED_TASK_IDS = {"review", "map", "all"}
 TASK_ID_RE = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*", re.ASCII)
 DEFAULT_TASK_META: dict[str, dict[str, str]] = {
@@ -181,12 +182,196 @@ def _v10_work_errors(work: object, agents: set[str]) -> list[str]:
     return errors
 
 
-def normalize_work_entries(document: dict) -> dict[str, TaskTypeEntry]:
-    """将合法 CLI v6–v10 配置的 work 在内存中统一为 v10 TaskTypeEntry 视图，不修改输入。"""
+def _v11_groups_errors(groups: object, agents: set[str]) -> list[str]:
+    if not isinstance(groups, dict):
+        return ["groups must be an object"]
+    errors: list[str] = []
+    expected_fields = {"label", "routing", "members", "off"}
+    for gid, entry in groups.items():
+        if not isinstance(gid, str) or not TASK_ID_RE.fullmatch(gid):
+            errors.append(f"groups.{gid} id must be a lowercase ASCII slug")
+        elif gid in RESERVED_TASK_IDS:
+            errors.append(f"groups.{gid} id is reserved: {gid}")
+        prefix = f"groups.{gid}"
+        if not isinstance(entry, dict) or set(entry) != expected_fields:
+            errors.append(f"{prefix} must define exactly {sorted(expected_fields)}")
+            continue
+        label = entry.get("label")
+        if not isinstance(label, str) or not label.strip() or label.strip().lower() == "unknown":
+            errors.append(f"{prefix}.label must be a known non-empty string")
+        routing = entry.get("routing")
+        if routing not in GROUP_ROUTINGS:
+            errors.append(f"{prefix}.routing must be one of {list(GROUP_ROUTINGS)}")
+        members = entry.get("members")
+        if not isinstance(members, list) or not members:
+            errors.append(f"{prefix}.members must be a non-empty list")
+            continue
+        for i, item in enumerate(members):
+            if isinstance(item, dict) and set(item) == {"group"}:
+                ref = item.get("group")
+                if not isinstance(ref, str) or ref not in groups:
+                    errors.append(f"{prefix}.members.{i}.group references unknown group: {ref}")
+            else:
+                errors.extend(_entry_errors(f"{prefix}.members.{i}", item, agents))
+        off = entry.get("off")
+        if not isinstance(off, list):
+            errors.append(f"{prefix}.off must be a list of member indices")
+        else:
+            seen_off: set[int] = set()
+            for idx in off:
+                if type(idx) is not int or idx < 0 or idx >= len(members):
+                    errors.append(f"{prefix}.off contains out-of-range index: {idx}")
+                elif idx in seen_off:
+                    errors.append(f"{prefix}.off contains duplicate index: {idx}")
+                else:
+                    seen_off.add(idx)
+    # 环检测（含嵌套组引用）
+    if not errors:
+        def _has_cycle(node: str, stack: set[str]) -> bool:
+            if node in stack:
+                return True
+            nxt = stack | {node}
+            for item in groups[node]["members"]:
+                if isinstance(item, dict) and "group" in item:
+                    if _has_cycle(item["group"], nxt):
+                        return True
+            return False
+        for gid in groups:
+            if _has_cycle(gid, set()):
+                errors.append(f"groups.{gid} contains a cycle")
+    return errors
+
+
+def _v11_work_errors(work: object, groups: object, agents: set[str]) -> list[str]:
+    if not isinstance(work, dict) or not work:
+        return ["v11 work must be a non-empty object"]
+    errors: list[str] = []
+    inline_fields = {"agent", "model", "effort", "fallbacks", "label", "hint"}
+    group_fields = {"group", "label", "hint"}
+    valid_groups = groups if isinstance(groups, dict) else {}
+    for task, entry in work.items():
+        if not isinstance(task, str) or not TASK_ID_RE.fullmatch(task):
+            errors.append(f"work.{task} id must be a lowercase ASCII slug")
+        elif task in RESERVED_TASK_IDS:
+            errors.append(f"work.{task} id is reserved: {task}")
+        prefix = f"work.{task}"
+        if not isinstance(entry, dict):
+            errors.append(f"{prefix} must be an object")
+            continue
+        if "group" in entry:
+            if set(entry) != group_fields:
+                errors.append(f"{prefix} must define exactly {sorted(group_fields)}")
+                continue
+            ref = entry.get("group")
+            if not isinstance(ref, str) or ref not in valid_groups:
+                errors.append(f"{prefix}.group references unknown group: {ref}")
+        else:
+            if set(entry) != inline_fields:
+                errors.append(f"{prefix} must define exactly {sorted(inline_fields)}")
+                continue
+            errors.extend(
+                _cell_errors(
+                    prefix,
+                    {k: entry[k] for k in ("agent", "model", "effort", "fallbacks")},
+                    agents,
+                    "fallbacks",
+                )
+            )
+        label = entry.get("label")
+        if not isinstance(label, str) or not label.strip() or label.strip().lower() == "unknown":
+            errors.append(f"{prefix}.label must be a known non-empty string")
+        hint = entry.get("hint")
+        if not isinstance(hint, str) or hint.strip().lower() == "unknown":
+            errors.append(f"{prefix}.hint must be a known string")
+    return errors
+
+
+def route_state_path() -> Path:
+    return Path.home() / ".config/delivery-pipeline/route-state.json"
+
+
+def expand_group(document: dict, group_id: str, *, _seen: frozenset[str] = frozenset()) -> list[ModelTriple]:
+    """展开模型组的未停用成员（支持嵌套组），返回有序 ModelTriple 列表。"""
+    groups = document.get("groups") or {}
+    if group_id not in groups:
+        raise ValueError(f"group not defined in config: {group_id}")
+    if group_id in _seen:
+        raise ValueError(f"groups.{group_id} contains a cycle")
+    group = groups[group_id]
+    disabled = set(group.get("off") or ())
+    active: list[ModelTriple] = []
+    for i, item in enumerate(group["members"]):
+        if i in disabled:
+            continue
+        if isinstance(item, dict) and "group" in item:
+            active.extend(expand_group(document, item["group"], _seen=_seen | {group_id}))
+        else:
+            active.append(triple(item))
+    if not active:
+        raise ValueError(f"group has no active members: {group_id}")
+    return active
+
+
+def _rotate_candidates(
+    group_id: str,
+    active: list[ModelTriple],
+    *,
+    advance: bool = True,
+    state_path: Path | None = None,
+) -> list[ModelTriple]:
+    path = (state_path or route_state_path()).expanduser()
+    state: dict[str, int] = {}
+    if path.exists():
+        try:
+            loaded = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                state = {k: v for k, v in loaded.items() if isinstance(k, str) and type(v) is int and v >= 0}
+        except (OSError, ValueError):
+            state = {}
+    cursor = state.get(group_id, 0) % len(active)
+    ordered = active[cursor:] + active[:cursor]
+    if advance:
+        state[group_id] = (cursor + 1) % len(active)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with config_lock(path):
+            handle, temp_name = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".")
+            try:
+                with os.fdopen(handle, "w", encoding="utf-8") as temp:
+                    json.dump(state, temp, ensure_ascii=False, indent=2)
+                    temp.write("\n")
+                    temp.flush()
+                    os.fsync(temp.fileno())
+                os.replace(temp_name, path)
+            except OSError:
+                try:
+                    os.unlink(temp_name)
+                except OSError:
+                    pass
+                raise
+    return ordered
+
+
+def _different_family_candidates(
+    document: dict,
+    active: list[ModelTriple],
+    avoid_vendors: list[str | None] | None,
+) -> list[ModelTriple]:
+    if not avoid_vendors or not all(avoid_vendors):
+        return active
+    avoid = set(avoid_vendors)
+    for i, item in enumerate(active):
+        vendor = model_vendor(document, item["agent"], item["model"])
+        if vendor and vendor not in avoid:
+            return [item, *active[:i], *active[i + 1 :]]
+    return active
+
+
+def normalize_work_entries(document: dict) -> dict[str, dict]:
+    """将合法 CLI v6–v11 配置的 work 在内存中统一为最新视图，不修改输入。"""
     errors = validate_document(document, "cli")
     if errors:
         raise ValueError("; ".join(errors))
-    if document["version"] == 10:
+    if document["version"] in (10, 11):
         return copy.deepcopy(document["work"])
     if document["version"] == 9:
         return {
@@ -321,7 +506,15 @@ def preview_review_choice(document: dict, evidence: dict) -> dict:
             or not evidence.get('observed_at') or not isinstance(evidence.get('sources'), dict)
             or not isinstance(evidence.get('capabilities'), dict)):
         raise ValueError('preview-review requires complete current probe evidence')
-    implementations = [triple(entry) for entry in work.values()]
+    implementations: list[ModelTriple] = []
+    for entry in work.values():
+        if "group" in entry:
+            try:
+                implementations.append(expand_group(document, entry["group"])[0])
+            except ValueError:
+                pass
+        else:
+            implementations.append(triple(entry))
     axes = {axis: [triple(cell), *cell['candidates']]
             for axis, cell in document['review']['whole-change'].items() if cell['candidates']}
     for identity in [*implementations, *(item for pool in axes.values() for item in pool)]:
@@ -351,8 +544,8 @@ DEFAULT_LIMITS = {"parallel": 4, "max_turns": 100}
 def read_limits(config: dict) -> dict:
     if config.get("version") in (6, 7):
         return DEFAULT_LIMITS.copy()
-    if config.get("version") not in (8, 9, 10):
-        raise ValueError("dispatch requires CLI config v6, v7, v8, v9 or v10")
+    if config.get("version") not in (8, 9, 10, 11):
+        raise ValueError("dispatch requires CLI config v6, v7, v8, v9, v10 or v11")
     limits = config.get("dispatch")
     if not isinstance(limits, dict) or set(limits) != set(DEFAULT_LIMITS):
         raise ValueError("dispatch must define exactly parallel and max_turns")
@@ -363,7 +556,7 @@ def read_limits(config: dict) -> dict:
 
 
 def apply_limits(config: dict, limits: dict) -> dict:
-    if isinstance(config, dict) and config.get("version") in (6, 7, 8, 9, 10):
+    if isinstance(config, dict) and config.get("version") in (6, 7, 8, 9, 10, 11):
         errors = validate_document(config, "cli")
         if errors:
             raise ValueError("; ".join(errors))
@@ -382,7 +575,7 @@ def apply_limits(config: dict, limits: dict) -> dict:
 
 
 def validate_document(document: object, transport: str = "cli") -> list[str]:
-    """只检查 CLI v6–v10 / App v5 结构，不探测或修改用户配置。transport 为 cli 或 app。"""
+    """只检查 CLI v6–v11 / App v5 结构，不探测或修改用户配置。transport 为 cli 或 app。"""
     if transport not in ("cli", "app"):
         return ["transport must be cli or app"]
     agents = CLI_AGENTS if transport == "cli" else {"codex-app"}
@@ -390,28 +583,34 @@ def validate_document(document: object, transport: str = "cli") -> list[str]:
     if not isinstance(document, dict):
         return ["top-level value must be an object"]
     top_level = {"version", "work", "modes", "review"}
-    if transport == "cli" and document.get("version") in (8, 9, 10):
+    if transport == "cli" and document.get("version") in (8, 9, 10, 11):
         top_level.add("dispatch")
         try:
             read_limits(document)
         except ValueError as error:
             errors.append(str(error))
-    if transport == "cli" and document.get("version") in (7, 8, 9, 10):
+    if transport == "cli" and document.get("version") in (7, 8, 9, 10, 11):
         top_level.add("model_families")
+    if transport == "cli" and document.get("version") == 11:
+        top_level.add("groups")
     if transport == "app":
         top_level = top_level | {"default_mode"}
     if set(document) != top_level:
         errors.append(f"top-level keys must be exactly {sorted(top_level)}")
     if transport == "cli" and "default_mode" in document:
         errors.append("default_mode is App-only; CLI 默认计划来自 work 项")
-    if document.get("version") not in ((6, 7, 8, 9, 10) if transport == "cli" else (5,)):
+    if document.get("version") not in ((6, 7, 8, 9, 10, 11) if transport == "cli" else (5,)):
         errors.append(
             "unsupported version; older configs need model_config.py migrate"
         )
-    if transport == "cli" and document.get("version") in (7, 8, 9, 10):
+    if transport == "cli" and document.get("version") in (7, 8, 9, 10, 11):
         errors.extend(_family_errors(document.get("model_families")))
+    if transport == "cli" and document.get("version") == 11:
+        errors.extend(_v11_groups_errors(document.get("groups"), agents))
     work = document.get("work")
-    if transport == "cli" and document.get("version") == 10:
+    if transport == "cli" and document.get("version") == 11:
+        errors.extend(_v11_work_errors(work, document.get("groups"), agents))
+    elif transport == "cli" and document.get("version") == 10:
         errors.extend(_v10_work_errors(work, agents))
     elif transport == "cli" and document.get("version") == 9:
         errors.extend(_v9_work_errors(work, agents))
@@ -523,14 +722,14 @@ def show(path: Path) -> dict:
     result["config"] = document
     errors = dup_errors + validate_document(document)
     result["validation"] = {"valid": not errors, "errors": errors}
-    if isinstance(document, dict) and document.get("version") not in (6, 7, 8, 9, 10):
+    if isinstance(document, dict) and document.get("version") not in (6, 7, 8, 9, 10, 11):
         result["file_state"] = "unsupported_version"
     elif errors:
         result["file_state"] = "invalid_schema"
     else:
         work_tasks = (
             list(document["work"])
-            if document.get("version") in (9, 10)
+            if document.get("version") in (9, 10, 11)
             else sorted(CLI_REQUIRED_WORK)
         )
         result["cells"] = {
@@ -708,7 +907,7 @@ def migrate_document(document: dict) -> tuple[dict, str]:
     is_app = "default_mode" in document and any(
         isinstance(c, dict) and c.get("agent") == "codex-app"
         for c in document.get("work", {}).values())
-    if document.get("version") in (6, 7, 8, 9, 10) or (document.get("version") == 5 and is_app):
+    if document.get("version") in (6, 7, 8, 9, 10, 11) or (document.get("version") == 5 and is_app):
         transport = "app" if is_app else "cli"
         errors = validate_document(document, transport)
         if errors: raise ValueError("; ".join(errors))
@@ -720,6 +919,9 @@ def migrate_document(document: dict) -> tuple[dict, str]:
         if transport == "cli" and migrated["version"] in (8, 9):
             migrated["work"] = normalize_work_entries(migrated)
             migrated["version"] = 10
+        if transport == "cli" and migrated["version"] == 10:
+            migrated["groups"] = {}
+            migrated["version"] = 11
         return migrated, transport
     if document.get("version") == 5:
         for c in [*document.get("work", {}).values(), *(c for axes in document.get("review", {}).values() for c in axes.values())]:
@@ -737,7 +939,8 @@ def migrate_document(document: dict) -> tuple[dict, str]:
     if transport == "cli":
         migrated.update(version=8, model_families={}, dispatch=DEFAULT_LIMITS.copy())
         migrated["work"] = normalize_work_entries(migrated)
-        migrated["version"] = 10
+        migrated["groups"] = {}
+        migrated["version"] = 11
     errors = validate_document(migrated, transport)
     if errors: raise ValueError("; ".join(errors))
     return migrated, transport
@@ -976,7 +1179,11 @@ def configuration_transaction(
 
 
 def _config_entries(document: dict) -> dict:
-    entries = {"work." + key: triple(value) for key, value in document["work"].items()}
+    entries = {
+        "work." + key: triple(value)
+        for key, value in document["work"].items()
+        if "group" not in value
+    }
     for scope, axes in document["review"].items():
         entries.update({f"review.{scope}.{axis}": triple(value) for axis, value in axes.items()})
     for name, mode in document["modes"].items():
@@ -999,9 +1206,18 @@ def validate_selection(candidate: dict, previous: object,
         raise ConfigRejected("capability_unavailable", "需要本次 request-id 的能力证据")
     previous_valid = not validate_document(previous)
     referenced = set()
-    for c in [*candidate["work"].values(), *(c for axes in candidate["review"].values() for c in axes.values())]:
-        for item in [c, *c.get("fallbacks", []), *c.get("candidates", [])]:
-            referenced.add((item["agent"], item["model"]))
+    for c in candidate["work"].values():
+        if "group" not in c:
+            for item in [c, *c.get("fallbacks", [])]:
+                referenced.add((item["agent"], item["model"]))
+    for axes in candidate["review"].values():
+        for c in axes.values():
+            for item in [c, *c.get("candidates", [])]:
+                referenced.add((item["agent"], item["model"]))
+    for group in candidate.get("groups", {}).values():
+        for item in group.get("members", []):
+            if isinstance(item, dict) and "group" not in item:
+                referenced.add((item["agent"], item["model"]))
     previous_families = previous.get("model_families", {}) if previous_valid else {}
     for agent, models in candidate.get("model_families", {}).items():
         for model in models:
@@ -1014,11 +1230,25 @@ def validate_selection(candidate: dict, previous: object,
             return Counter()
         return Counter(tuple(item[k] for k in ("agent", "model", "effort")) for item in c["fallbacks"])
     additions = {}
-    work_tasks = candidate["work"].keys() if candidate.get("version") in (9, 10) else CLI_REQUIRED_WORK
+    work_tasks = candidate["work"].keys() if candidate.get("version") in (9, 10, 11) else CLI_REQUIRED_WORK
     for task in work_tasks:
         old = counts(previous, task) if previous_valid else Counter()
         for identity in counts(candidate, task) - old:
             additions[f"work.{task}.fallbacks.{identity}"] = dict(zip(("agent", "model", "effort"), identity))
+    if candidate.get("version") == 11:
+        def group_counts(document, gid):
+            g = (document.get("groups") or {}).get(gid)
+            if not isinstance(g, dict):
+                return Counter()
+            return Counter(
+                tuple(item[k] for k in ("agent", "model", "effort"))
+                for item in g.get("members", [])
+                if isinstance(item, dict) and "group" not in item
+            )
+        for gid in candidate.get("groups", {}):
+            old = group_counts(previous, gid) if previous_valid else Counter()
+            for identity in group_counts(candidate, gid) - old:
+                additions[f"groups.{gid}.members.{identity}"] = dict(zip(("agent", "model", "effort"), identity))
     for scope in REVIEW_SCOPES:
         for axis in REVIEW_AXES:
             def candidates(document):
@@ -1076,18 +1306,27 @@ def apply(path: Path, candidate: dict, base_hash: str,
         errors = validate_document(candidate)
         if errors:
             raise ConfigRejected("invalid_candidate", "; ".join(errors))
-        # v6–v8 仅替换九格的三元组与有序列表；v9/v10 允许维护整个 work 任务类型目录，
+        # v6–v8 仅替换九格的三元组与有序列表；v9/v10/v11 允许维护整个 work 任务类型目录（v11 含 groups），
         # modes 等只读区始终保持原值。
         permitted = copy.deepcopy(previous)
-        if candidate["version"] == 10 and permitted["version"] in (6, 7, 8, 9):
+        if candidate["version"] == 11 and permitted["version"] in (6, 7, 8, 9, 10):
             permitted, _ = migrate_document(permitted)
+        elif candidate["version"] == 10 and permitted["version"] in (6, 7, 8, 9):
+            if permitted["version"] == 6:
+                permitted.update(version=7, model_families={})
+            if permitted["version"] == 7:
+                permitted.update(version=8, dispatch=DEFAULT_LIMITS.copy())
+            permitted["work"] = normalize_work_entries(permitted)
+            permitted["version"] = 10
         elif candidate["version"] == 9 and permitted["version"] in (6, 7, 8):
             if permitted["version"] == 6:
                 permitted.update(version=7, model_families={})
             if permitted["version"] == 7:
                 permitted.update(version=8, dispatch=DEFAULT_LIMITS.copy())
             permitted["version"] = 9
-        if permitted["version"] in (9, 10):
+        if permitted["version"] == 11:
+            permitted["groups"] = copy.deepcopy(candidate["groups"])
+        if permitted["version"] in (9, 10, 11):
             permitted["work"] = copy.deepcopy(candidate["work"])
             for scope in REVIEW_SCOPES:
                 for axis in REVIEW_AXES:
@@ -1108,9 +1347,9 @@ def apply(path: Path, candidate: dict, base_hash: str,
                     old["fallbacks"] = copy.deepcopy(new["fallbacks"])
                 else:
                     old["candidates"] = copy.deepcopy(new["candidates"])
-        if permitted["version"] in (7, 8, 9, 10):
+        if permitted["version"] in (7, 8, 9, 10, 11):
             permitted["model_families"] = copy.deepcopy(candidate["model_families"])
-        if candidate["version"] in (8, 9, 10):
+        if candidate["version"] in (8, 9, 10, 11):
             permitted = apply_limits(permitted, candidate["dispatch"])
         if permitted != candidate:
             raise ConfigRejected("invalid_candidate", "桌面不能修改只读设置")
@@ -1160,6 +1399,22 @@ ClaudeEndpoint = TypedDict('ClaudeEndpoint', {
     'reason': str})
 
 
+def _unwrap_loopback_upstream(base: str) -> str:
+    """从本机透明包装代理地址（如 http://127.0.0.1:18787/bili/https://api.anthropic.com）提取远端 HTTPS 上游。"""
+    from urllib.parse import urlsplit
+    parsed = urlsplit(base)
+    if parsed.hostname not in ('127.0.0.1', 'localhost', '::1'):
+        return base
+    marker = parsed.path.find('/https://')
+    if marker < 0:
+        return base
+    embedded = parsed.path[marker + 1:]
+    target = urlsplit(embedded)
+    if target.scheme == 'https' and target.hostname and target.hostname not in ('127.0.0.1', 'localhost', '::1'):
+        return embedded.rstrip('/')
+    return base
+
+
 def claude_endpoint(settings: dict, env: Mapping[str, str],
                     oauth: dict | None, now: float) -> ClaudeEndpoint:
     settings_env = settings.get('env', {})
@@ -1169,6 +1424,7 @@ def claude_endpoint(settings: dict, env: Mapping[str, str],
     if base.startswith('http://127.0.0.1:3425'):
         result['reason'] = 'Claude Code 指向本机网关，暂不支持通过网关核对 Claude 模型'
         return result
+    result['base_url'] = _unwrap_loopback_upstream(base)
     if settings.get('apiKeyHelper'):
         result['reason'] = 'Claude Code 使用 apiKeyHelper，暂不支持核对'
         return result
@@ -1464,12 +1720,35 @@ def collect_harnesses(agents=CLI_AGENTS) -> dict:
                                    **{'anthropic-beta': 'oauth-2025-04-20'})
                 request = urllib.request.Request(endpoint['base_url'].rstrip('/') + '/v1/models?limit=1000',
                                                  headers=headers)
-                with urllib.request.urlopen(request, timeout=15) as response:
-                    claude['models'] = claude_models(json.load(response))
-        except urllib.error.HTTPError as error:
-            claude.update(route=None, reason=(
-                '请先打开 Claude Code 完成登录后重新核对' if error.code in (401, 403)
-                else '无法读取 Claude 官方模型清单'))
+                for attempt in range(2):
+                    try:
+                        with urllib.request.urlopen(request, timeout=15) as response:
+                            claude['models'] = claude_models(json.load(response))
+                        break
+                    except urllib.error.HTTPError as error:
+                        if error.code in (502, 503, 504) and attempt == 0:
+                            continue
+                        claude.update(route=None, reason=(
+                            '请先打开 Claude Code 完成登录后重新核对' if error.code in (401, 403)
+                            else f'无法读取 Claude 官方模型清单（HTTP {error.code}）'))
+                        break
+                    except TimeoutError:
+                        if attempt == 0:
+                            continue
+                        claude.update(route=None, reason='无法读取 Claude 官方模型清单（请求超时）')
+                        break
+                    except urllib.error.URLError as error:
+                        if attempt == 0:
+                            continue
+                        claude.update(route=None, reason=(
+                            '无法读取 Claude 官方模型清单（请求超时）' if isinstance(error.reason, TimeoutError)
+                            else '无法读取 Claude 官方模型清单（网络连接失败）'))
+                        break
+                    except OSError:
+                        if attempt == 0:
+                            continue
+                        claude.update(route=None, reason='无法读取 Claude 官方模型清单')
+                        break
         except (OSError, ValueError, TypeError, KeyError, AttributeError):
             claude.update(route=None, reason='无法读取 Claude 官方模型清单')
     if 'antigravity' in agents:
@@ -1557,30 +1836,54 @@ def resolve_plan(
     map_mode: str | None = None,
     evidence: object = None,
     output_mode: str | None = None,
+    avoid_implementations: list[dict] | None = None,
+    route_state: Path | None = None,
 ) -> dict:
     """解析并冻结一条 lane 的 mode 与模型选择，不修改配置。"""
     work = normalize_work_entries(document)
     if task not in work:
         raise ValueError(f"task type not defined in config: {task}")
     entry = work[task]
+    group_meta: dict[str, str] = {}
+    if "group" in entry:
+        group_id = entry["group"]
+        group = document["groups"][group_id]
+        routing = group["routing"]
+        active = expand_group(document, group_id)
+        if routing == "rotate":
+            ordered = _rotate_candidates(group_id, active, advance=True, state_path=route_state)
+        elif routing == "different_family":
+            avoid_vendors = (
+                [model_vendor(document, item["agent"], item["model"]) for item in avoid_implementations]
+                if avoid_implementations
+                else None
+            )
+            ordered = _different_family_candidates(document, active, avoid_vendors)
+        else:
+            ordered = active
+        primary, fallbacks = ordered[0], ordered[1:]
+        group_meta = {"group": group_id, "routing": routing}
+    else:
+        primary, fallbacks = triple(entry), [triple(x) for x in entry["fallbacks"]]
     explicit = output_mode == "commit" and (ticket_mode is not None or map_mode is not None)
     recovery = {"recovery_plan": {"plan_version": 1, "source": "explicit_mode" if explicit else "work",
-                "primary": triple(entry), "fallbacks": [] if explicit else [triple(x) for x in entry["fallbacks"]]},
+                "primary": primary, "fallbacks": [] if explicit else fallbacks},
                 "recovery_progress": {"current_index": None, "next_cursor": 0}}
     plan = {
         **recovery,
         "version": 5,
         "task": task,
-        "agent": entry["agent"],
-        "model": entry["model"],
-        "effort": entry["effort"],
+        **group_meta,
+        "agent": primary["agent"],
+        "model": primary["model"],
+        "effort": primary["effort"],
     }
     if output_mode != "commit":
         if evidence is None:
             capability = "unknown"
         else:
             errors = capability_errors(
-                entry["agent"], entry["model"], entry["effort"], evidence
+                primary["agent"], primary["model"], primary["effort"], evidence
             )
             if errors:
                 raise ValueError("; ".join(errors))
@@ -1610,10 +1913,10 @@ def resolve_plan(
             raise ValueError(
                 f"{source} execution mode is not a configured mode name: {requested}"
             )
-        agent_plan = mode["agents"].get(entry["agent"])
+        agent_plan = mode["agents"].get(primary["agent"])
         if agent_plan is None:
             raise ValueError(
-                f"mode {requested} has no agents plan for {entry['agent']}"
+                f"mode {requested} has no agents plan for {primary['agent']}"
             )
         resolved = {**resolved, "mode_name": requested, **agent_plan["direct"]}
         if recovery:
@@ -2333,11 +2636,12 @@ def self_test() -> list[str]:
     if (
         transport != "cli"
         or validate_document(migrated)
-        or migrated["version"] != 10
+        or migrated["version"] != 11
         or "default_mode" in migrated
         or migrated["modes"] != {}
+        or migrated["groups"] != {}
     ):
-        failures.append("v2 migration did not produce a valid v10 config")
+        failures.append("v2 migration did not produce a valid v11 config")
     if migrated["review"]["whole-change"]["spec"]["model"] != "provider/model":
         failures.append("v2 migration lost the review role triple")
     legacy_v3 = json.loads(json.dumps(legacy_v2))
@@ -2353,12 +2657,12 @@ def self_test() -> list[str]:
     }
     migrated, _ = migrate_document(json.loads(json.dumps(legacy_v3)))
     if (
-        migrated["version"] != 10
+        migrated["version"] != 11
         or "default_mode" in migrated
         or validate_document(migrated)
         or "execution" in migrated["work"]["backend"]
     ):
-        failures.append("v3 migration did not produce a valid v10 config")
+        failures.append("v3 migration did not produce a valid v11 config")
     split_v3 = json.loads(json.dumps(legacy_v3))
     split_v3["execution"]["pi"]["execution"] = {"model": "provider/model", "effort": "low"}
     try:
@@ -2405,13 +2709,13 @@ def self_test() -> list[str]:
     migrated, transport = migrate_document(json.loads(json.dumps(legacy_v4)))
     if (
         transport != "cli"
-        or migrated["version"] != 10
+        or migrated["version"] != 11
         or "default_mode" in migrated
         or validate_document(migrated)
         or "execution" in migrated["work"]["backend"]
         or migrated["modes"]["standard"]["kind"] != "direct"
     ):
-        failures.append("v4 CLI migration did not produce a direct-only v10 config")
+        failures.append("v4 CLI migration did not produce a direct-only v11 config")
     for field, value in (
         ("model", "other/model"),
         ("execution", {"model": "provider/model", "effort": "medium"}),
@@ -2473,12 +2777,12 @@ def self_test() -> list[str]:
         failures.append("App v4 migration did not bump the version")
     v7 = {**valid_fixture(), "version": 7, "model_families": {}}
     v10 = migrate_document(v7)[0]
-    if v10["version"] != 10 or v10["dispatch"] != DEFAULT_LIMITS or migrate_document(v10)[0] != v10:
-        failures.append("v7 migration to v10 failed or repeated migration changed configuration")
+    if v10["version"] != 11 or v10["groups"] != {} or v10["dispatch"] != DEFAULT_LIMITS or migrate_document(v10)[0] != v10:
+        failures.append("v7 migration to v11 failed or repeated migration changed configuration")
     if normalize_work_entries(v7) != v10["work"]:
-        failures.append("normalize_work_entries did not match v10 migrated work entries")
+        failures.append("normalize_work_entries did not match v11 migrated work entries")
     if any("purpose" in entry for entry in v10["work"].values()):
-        failures.append("v10 migrated work entries still contain purpose")
+        failures.append("v11 migrated work entries still contain purpose")
     v10_custom = copy.deepcopy(v10)
     v10_custom["work"]["advisory-doc"] = {
         "agent": "pi", "model": "provider/model", "effort": "high",
@@ -2563,7 +2867,71 @@ def self_test() -> list[str]:
         changed_model["work"]["backend"]["effort"] = "low"
         res_no_ev = apply(v10_path, changed_model, v10_hash, None, "self-test-no-ev")
         if res_no_ev["status"] != "rejected" or res_no_ev["error"]["code"] != "capability_unavailable":
-            failures.append("v10 apply allowed model change without capability evidence")
+            failures.append("v11 apply allowed model change without capability evidence")
+        # v11 groups: order / rotate / different_family / nested / off / cycle rejection
+        v11_doc = copy.deepcopy(v10)
+        v11_doc["groups"] = {
+            "base-pool": {
+                "label": "基础池",
+                "routing": "order",
+                "members": [
+                    {"agent": "pi", "model": "gpt-6.1-sol", "effort": "high"},
+                    {"agent": "pi", "model": "claude-opus-5-5", "effort": "high"},
+                ],
+                "off": [],
+            },
+            "rot-pool": {
+                "label": "轮换池",
+                "routing": "rotate",
+                "members": [
+                    {"group": "base-pool"},
+                    {"agent": "pi", "model": "provider/model", "effort": "medium"},
+                ],
+                "off": [],
+            },
+            "diff-pool": {
+                "label": "跨厂商池",
+                "routing": "different_family",
+                "members": [
+                    {"agent": "pi", "model": "gpt-6.1-sol", "effort": "high"},
+                    {"agent": "pi", "model": "claude-opus-5-5", "effort": "high"},
+                ],
+                "off": [],
+            },
+        }
+        v11_doc["work"]["advisory-doc"] = {"group": "rot-pool", "label": "咨询建议", "hint": "输出方案建议"}
+        v11_doc["work"]["second-check"] = {"group": "diff-pool", "label": "跨厂商复核", "hint": "避免同厂商"}
+        if validate_document(v11_doc):
+            failures.append("valid v11 config with nested groups was rejected: " + "; ".join(validate_document(v11_doc)))
+        state_file = Path(directory) / "route-state.json"
+        r1 = resolve_plan(v11_doc, "advisory-doc", output_mode="artifact", route_state=state_file)
+        r2 = resolve_plan(v11_doc, "advisory-doc", output_mode="artifact", route_state=state_file)
+        r3 = resolve_plan(v11_doc, "advisory-doc", output_mode="artifact", route_state=state_file)
+        if [r1["model"], r2["model"], r3["model"]] != ["gpt-6.1-sol", "claude-opus-5-5", "provider/model"]:
+            failures.append(f"v11 rotate group did not cycle members: {[r1['model'], r2['model'], r3['model']]}")
+        if r1.get("group") != "rot-pool" or r1.get("routing") != "rotate" or len(r1["recovery_plan"]["fallbacks"]) != 2:
+            failures.append("v11 rotate group did not freeze group metadata and fallbacks")
+        df = resolve_plan(
+            v11_doc,
+            "second-check",
+            output_mode="artifact",
+            avoid_implementations=[{"agent": "pi", "model": "gpt-6.1-sol", "effort": "high"}],
+        )
+        if df["model"] != "claude-opus-5-5":
+            failures.append(f"v11 different_family group did not prefer another vendor: {df['model']}")
+        cyc = copy.deepcopy(v11_doc)
+        cyc["groups"]["base-pool"]["members"].append({"group": "rot-pool"})
+        if not any("cycle" in e for e in validate_document(cyc)):
+            failures.append("v11 cyclic group reference was not rejected")
+        all_off = copy.deepcopy(v11_doc)
+        all_off["groups"]["diff-pool"]["off"] = [0, 1]
+        try:
+            resolve_plan(all_off, "second-check", output_mode="artifact")
+        except ValueError as err:
+            if "no active members" not in str(err):
+                failures.append(f"unexpected error for all-off group: {err}")
+        else:
+            failures.append("v11 all-off group was resolved instead of rejected")
     return failures
 
 

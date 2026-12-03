@@ -1,4 +1,4 @@
-# 模型配置 Schema（CLI version 10（兼容 6、7、8、9）/ App version 5）
+# 模型配置 Schema（CLI version 11（兼容 6、7、8、9、10）/ App version 5）
 
 本文件是 worker 模型配置的唯一定义点，核心链路与各 transport 壳共用同一份格式。
 各 transport 的调度逻辑在其壳内实现，配置 schema 只有这一份。
@@ -15,9 +15,10 @@ skill 与 reference 不提供默认 agent/model/effort。缺必需项、未知 k
 
 ```json
 {
-  "version": 10,
+  "version": 11,
   "dispatch": {"parallel": 4, "max_turns": 100},
   "model_families": {},
+  "groups": {},
   "work": {
     "planning": { "agent": "<agent>", "model": "<native-model-id>", "effort": "<native-effort>", "fallbacks": [], "label": "规划", "hint": "拆需求、定方案" },
     "backend":  { "agent": "<agent>", "model": "<native-model-id>", "effort": "<native-effort>", "fallbacks": [], "label": "后端开发", "hint": "写服务端代码" }
@@ -47,10 +48,10 @@ skill 与 reference 不提供默认 agent/model/effort。缺必需项、未知 k
 }
 ```
 
-CLI v10 实例顶层 key 精确为 `dispatch`、`version`、`work`、`modes`、`review`、`model_families`。App 实例额外必需
-`default_mode`。CLI 只读 v6、v7 时使用并发 4 和每次 100 轮，只读 v6–v9 时在内存中规范化为 v10 六字段任务目录。显式迁移输出 v10。App 保持 v5。
+CLI v11 实例顶层 key 精确为 `dispatch`、`version`、`groups`、`work`、`modes`、`review`、`model_families`。App 实例额外必需
+`default_mode`。CLI 只读 v6、v7 时使用并发 4 和每次 100 轮，只读 v6–v10 时在内存中规范化为最新视图。显式迁移输出 v11。App 保持 v5。
 
-`dispatch` 仅含 `parallel` 与 `max_turns` 两个正整数。v8/v9/v10 缺键或非法值会阻止派发。降低并发后，已有执行继续，新任务等到空出名额。每次启动时固定轮限。
+`dispatch` 仅含 `parallel` 与 `max_turns` 两个正整数。v8–v11 缺键或非法值会阻止派发。降低并发后，已有执行继续，新任务等到空出名额。每次启动时固定轮限。
 
 ## work：任务类型
 
@@ -163,3 +164,15 @@ CLI v10 彻底移除 `purpose` 枚举与必需用途删除锁，`work` 退化为
 - **保存增删改与能力证据放行**：v10 `apply` 允许自由维护整个 `work` 目录（至少保留 1 项），`modes` 仍为只读区，修改即拒且磁盘原字节不变。能力证据按三元组变更放行：原模型能力不可用且三元组及 `fallbacks` 计数未增改时，仅改 `label`/`hint` 或删除其他类型不要求新能力证据即可 `applied`；新增任务类型、修改三元组或增加 `fallbacks` 计数必须提供本次 `request_id` 的精确能力证据。
 - **解耦解析与派发**：`resolve_plan` 仅按任务类型 id 解析，不带 `purpose` 字段；任意任务类型在 `output_mode == "commit"` 且显式指定 `ticket_mode` / `map_mode` 时均可套用 `modes` 预设，非 `commit` 直接使用该任务类型的主三元组与 `fallbacks`。配置删除某任务类型后，`resolve_plan`、CLI `resolve`/`start` 与 Driver 均报 `task type not defined in config: <task>` 且不回落；已冻结 `recovery_plan` 的 lane 仍按原冻结计划恢复。
 - **Driver 与 Transport 行为**：Driver 不再按 `purpose` 推导 `output_mode`，未显式填写默认 `commit`（需派发合同），显式填 `artifact` / `checks` 则按票面走；whole-change testing 优先取 `plan.testing_task`，未填则查配置是否存在同名 `testing`，缺失时 `halt` 交回 Agent 指定。T3Code `WorkDispatch` 直接按 `output_mode` 映射原生 `role`（`commit`/`integration -> implementation`、`artifact -> research`、`checks -> test`）；Herdr 与 T3 merger 在配置未定义 `integration` 键时回退至首个可用 work 项。
+
+## v11：可复用模型组与路由策略
+
+CLI v11 在顶层新增 `groups`（可为空对象），并支持 `work.<id>` 直接绑定模型组：
+
+- **模型组结构**：每个 `groups.<id>` 的 id 为小写 ASCII slug（禁止保留词 `review`、`map`、`all`），精确定义 `{label, routing, members, off}`：
+  - `label`：非空且非 `Unknown` 的显示名。
+  - `routing`：`order`（按顺序兜底）、`rotate`（按独立运行态文件 `~/.config/delivery-pipeline/route-state.json` 轮换主选，不修改配置文件）或 `different_family`（优先选与上游实现不同厂商的成员，否则按顺位回退）。
+  - `members`：非空有序列表，每项为 `{agent, model, effort}` 或嵌套组引用 `{"group": "<other-group-id>"}`；校验执行 DFS 防环，拒绝循环引用。
+  - `off`：成员 0-based 停用索引列表（去重、不越界）；若展开后全部成员均停用，派发直接报错阻断。
+- **工作项双模式**：`work.<id>` 可继续内联 `{agent, model, effort, fallbacks, label, hint}`，也可使用 `{group, label, hint}` 引用已有模型组。`resolve_plan` 展开模型组并按 `routing` 选定本次 `primary` 与有序 `fallbacks`，照常冻结为 `recovery_plan` 写入 lane registry（不破坏 ADR-0023 与可恢复性）。
+- **原子事务与能力放行**：桌面 `apply` 与 `migrate` 经同一共享事务将 v6–v10 升级到 v11；仅切换成员 `off`、排序、删除、改名或将工作绑定到已有组无需新能力证据，新增或增加组成员三元组计数须提供本次 `request_id` 的精确能力证据。
