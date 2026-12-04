@@ -46,6 +46,9 @@ LANE_DONE <lane_id> BLOCKED <一句原因；失败工件绝对路径>
 verdict → verdict 文件绝对路径；integration → Integration HEAD。证据留在 Git、tracker 与 artifact，
 收口方从原证据验收，不要求 worker 复述。用户决定写入 tracker 评论，由坐标指向。
 
+verdict 文件的首个非空行单独写整体结论 `PASS`、`FIX`、`REVIEW_BLOCKED` 或旧账本的
+`REVIEW_EXHAUSTED`。报告标题与逐轴正文写在结论行之后。缺少合法结论行时，Driver 报错并保留 lane 状态。
+
 ### 恢复模板
 
 ```text

@@ -981,9 +981,14 @@ def parse_marker(row, line: str) -> dict | None:
             return None
         fields['head_commit'] = coord
     elif mode == "verdict":
-        fields["verdict_path"] = coord
-        text = Path(coord).read_text() if coord and Path(coord).is_file() else ""
-        fields["verdict"] = next((v for v in VERDICTS if v in text), "Unknown")
+        try:
+            with Path(coord).open(encoding="utf-8") as report:
+                verdict = next((line.strip() for line in report if line.strip()), "")
+        except (OSError, UnicodeError) as error:
+            raise ValueError(f"无法读取 {row['lane_id']} 的 verdict 文件：{error}") from error
+        if verdict not in VERDICTS:
+            raise ValueError(f"{coord} 的首个非空行必须是 {'、'.join(VERDICTS)} 之一")
+        fields.update(verdict_path=coord, verdict=verdict)
     else:
         fields["delivery"] = coord or "Unknown"
     return fields
@@ -1381,6 +1386,26 @@ def _io_self_test() -> list[str]:
         record(md, "halt", "接受剩余 findings 继续")
         if decide(load(md))["id"] == h["id"]:
             failures.append("已裁决的 halt 不应再触发")
+        registry = str(md / "registry.md")
+        verdict_path = md / "verdict.md"
+        persist_lanes(md, [{**_lane("R1", "running", role="review", output_mode="verdict"), "_file": registry}])
+        verdict_path.write_text("\nFIX\n\nStandards: PASS\n")
+        signal(md, f"LANE_DONE R1 {verdict_path}")
+        verdict = load(md)["lanes"]["R1"].get("verdict")
+        if verdict != "FIX":
+            failures.append(f"正文含 PASS、终态 FIX 应记为 FIX，实际 {verdict}")
+
+        persist_lanes(md, [{**_lane("R2", "running", role="review", output_mode="verdict"), "_file": registry}])
+        verdict_path.write_text("# Review\n\nPASS\n")
+        try:
+            signal(md, f"LANE_DONE R2 {verdict_path}")
+        except ValueError:
+            pass
+        else:
+            failures.append("缺少终态结论行应报错")
+        row = load(md)["lanes"]["R2"]
+        if row["state"] != "running" or row.get("verdict"):
+            failures.append("结论解析失败应保留 lane 状态且不写入结论")
     return failures
 
 
