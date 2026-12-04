@@ -1323,6 +1323,13 @@ def self_test() -> int:
         failures.append(f"epic: 应为 B 开 map 并启动 to-spec，got {got}")
     if decide_epic({"candidates": [{"mmf": "A", "map": "mA"}], "maps": {"mA": "closed"}})["action"] != "done":
         failures.append("epic: 全部 closed 应 done")
+    with tempfile.TemporaryDirectory() as tmp:
+        result = subprocess.run([sys.executable, str(SCRIPTS / "driver.py"), "init", "--help"],
+                                cwd=tmp, capture_output=True, text=True)
+        created = sorted(str(path.relative_to(tmp)) for path in Path(tmp).rglob("*"))
+        help_shown = "driver.py init <map_dir> <map_id>" in result.stdout
+        if result.returncode != 2 or not help_shown or created:
+            failures.append(f"init --help: exit={result.returncode}, help={help_shown}, created={created}")
     failures += _io_self_test()
     failures += _issue_sync_self_test()
     failures += _contract_self_test()
@@ -1904,6 +1911,9 @@ def main(argv: list[str]) -> int:
     if cmd == "epic":
         print(json.dumps(decide_epic(json.loads(Path(argv[1]).read_text())), ensure_ascii=False))
         return 0
+    if len(argv) < 2 or argv[1].startswith("-"):
+        print(__doc__)
+        return 2
     map_dir = Path(argv[1]).resolve()
     if cmd == 'init':
         map_dir.mkdir(parents=True, exist_ok=True)
