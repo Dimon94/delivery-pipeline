@@ -198,3 +198,6 @@ review_gate 的 round/axes/p2_issues/review_packet/native_readbacks 合同。逐
 effective 参数或静态 preflight 不能复制为 executed。known 部分冲突也 REVIEW_BLOCKED，
 完整 findings 保留，不换模型重跑；Review Budget 原样。恢复请求为
 `{registry, lane, request_id, ledger?}`，只读返回原计划、orca intent/receipt 和原账本结果。
+
+将 `execution` 返回的 JSON 字符串值 `PASS`、`FIX` 或 `REVIEW_BLOCKED` 原样写作 verdict 文件的
+首个非空行，报告正文写在其后，再用该文件路径交回 `LANE_DONE`。

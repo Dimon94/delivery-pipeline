@@ -165,6 +165,7 @@ Review 不走 work replacement。使用 `native_host.js::runReviewDispatch` 转�
    只从精确 run 的 recentRuns.executedModel 取实际模型；model/options 不作证明。
    当前 schema 无 applied effort，保留 Unknown。唯一 review_gate 分类并保存 findings，
    只有 PASS 放行；REVIEW_BLOCKED 不自动重跑。不重复 gate；恢复读原 ledger。
+   向 Driver 交回终态前，按 [T3 packet](../assets/T3CODE_ROLE_DISPATCH_PACKET.md)「Whole-change 冻结计划」写入 verdict 文件。
 
 公开检查：setup `check_config_review.py --case t3-review-plan` 与本壳
 `check_review_dispatch.py --case native-evidence`。这些是外部 I/O 替身检查；真实能力、

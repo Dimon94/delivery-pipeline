@@ -33,3 +33,4 @@ standards lane 启动身份不能替代双轴 executed；spec-only 只执行 spe
 沿 `scripts/review_dispatch.py execution` 进入 canonical Review Budget/mismatch gate，
 保留完整 findings；known 冲突阻断，无自动下一候选。同轮先 recover 原 Registry/
 intent/receipt/已有轴结果，已完成轴不重跑；取消不换模型、不重复派发。
+按 [Orca dispatch](../references/orca-dispatch.md)「Whole-change review 候选与执行证据（M3）」写入 verdict 文件后交回终态。

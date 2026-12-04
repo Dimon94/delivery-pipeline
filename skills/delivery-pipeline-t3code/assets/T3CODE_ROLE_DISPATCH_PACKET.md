@@ -46,3 +46,6 @@ name、absolute path、invocation_label。不得在 owner 内重读配置或重�
 recentRuns。父线程 model、请求 options、lane receipt 均不是逐轴 executed 证据。
 本机 schema 无 applied effort 字段，记录 Unknown；known 部分冲突也须 REVIEW_BLOCKED。
 取消/响应丢失保留原 intent/receipt；不得换候选、补发或为了补身份重跑已完成轴。
+
+coordinator 将 `fan_in` 返回的整体结论 `PASS`、`FIX` 或 `REVIEW_BLOCKED` 原样写作 verdict 文件的
+首个非空行，报告正文写在其后，再用该文件路径向 Driver 交回 `LANE_DONE`。
