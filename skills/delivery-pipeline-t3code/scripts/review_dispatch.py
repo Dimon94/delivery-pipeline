@@ -79,7 +79,10 @@ class ReviewDispatch:
         for call in packet['owner_calls']:
             axis_caps = self.call('orchestrator_capabilities', dict(search=call['requested']['model']))
             NativeReplacement(self.call, axis_caps).target(call['requested'])
-        arguments = dict(task=task+'\n'+json.dumps(dict(review_packet=packet, owner=owner), ensure_ascii=False),
+        packet_path = Path(__file__).resolve().parent.parent / 'assets/T3CODE_ROLE_DISPATCH_PACKET.md'
+        worker_task = (f'{task}\nWorker 合同：{packet_path}，读取「Whole-change 冻结计划」。\n'
+                       + json.dumps(dict(review_packet=packet, owner=owner), ensure_ascii=False))
+        arguments = dict(task=worker_task,
                          target=target, isolation='worktree', mode='async', role='review', clientRequestId=row['lane_id'])
         request = dict(coordinator_thread_id=caps['parentThreadId'], arguments=arguments)
         row = {**row, **selected, 'role':'review', 'runtime':'t3-task', 'output_mode':'verdict',

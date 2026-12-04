@@ -224,6 +224,7 @@ def check_different_family():
         assert [c['requested'] for c in payload['owner_calls']] == [first, later]
         assert all(c['execution_evidence'] is None for c in payload['owner_calls'])
         assert 'review_execution.py' in delivered and 'native_readbacks' in delivered
+        assert '把 review_execution.py 输出的结论行原样写作 verdict 文件首个非空行，报告正文写在其后' in delivered, '评审派发缺少整体结论行合同'
         # 自述文件不再授予能力；当前原生进程 Unknown 时即使文件声称成功也阻断。
         (root/'native-status.json').write_text(json.dumps({'z-first':'unknown'}))
         result, path, calls = run(root, 'missing', base, packet=packet, map_text=map_text,

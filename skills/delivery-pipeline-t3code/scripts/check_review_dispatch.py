@@ -112,6 +112,9 @@ def check():
         assert adapter.recover(path,'review')['action']=='stop', '取消后重发'
         rejects(lambda:adapter.dispatch(path,row,packet,owner,'retry cancelled'),'取消后再次创建')
         assert len([n for n,_ in native.calls if n=='delegate_task'])==1, '同轮重复 native'
+        task = next(args['task'] for name, args in native.calls if name == 'delegate_task')
+        packet_path = Path(__file__).resolve().parent.parent / 'assets/T3CODE_ROLE_DISPATCH_PACKET.md'
+        assert str(packet_path) in task and 'Whole-change 冻结计划' in task, '正式评审派发缺少 Worker 合同入口'
         clean=dict(P0=0,P1=0,P2=0,P3=0)
         axes={a:dict(verdict='PASS',counts=clean,findings=['保留 '+a]) for a in ('standards','spec')}
         for axis in axes:

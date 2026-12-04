@@ -445,7 +445,8 @@ def main() -> int:
                     "原账本终态只读返回，不重新提交 gate。"
                     f"fan-in 必须运行 python3 {HERE / 'review_execution.py'} --ledger <原轮次账本>，"
                     "stdin 传 round、axes 完整结果、原 review_packet 与逐轴 native_readbacks；"
-                    "REVIEW_BLOCKED 保留 findings、阻断本轮放行，禁止自动重跑或换候选。\n")
+                    "REVIEW_BLOCKED 保留 findings、阻断本轮放行，禁止自动重跑或换候选。"
+                    "把 review_execution.py 输出的结论行原样写作 verdict 文件首个非空行，报告正文写在其后。\n")
             actual = json.loads(packet_path.read_text().split(marker, 1)[1].split("```json", 1)[1].split("```", 1)[0])
             lane_registry.verify_review_packet(review, actual)
             plan = mc.review_start_plan(review, evidence)
