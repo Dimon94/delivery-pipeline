@@ -336,7 +336,7 @@ def check_model_contract() -> None:
             record(
                 f"model config fixture self-test failed: {result.stdout}{result.stderr}"
             )
-    for check in ("check_r1_replacement.py", "check_lody_native_replacement.py", "check_orca_native_replacement.py", "check_t3_native_replacement.py", "check_herdr_native_replacement.py", "check_replacement.py", "check_replacement_branches.py", "replacement_model.py", "check_frozen_lane.py", "check_config_fallbacks.py", "check_config_task_types.py", "check_config_task_purpose.py", "check_config_lane.py", "check_config_apply.py", "check_config_probe.py", "check_config_install.py", "check_config_toml.py", "check_config_transaction.py", "model_config_transaction_model.py"):
+    for check in ("check_r1_replacement.py", "check_lody_native_replacement.py", "check_t3_native_replacement.py", "check_herdr_native_replacement.py", "check_replacement.py", "check_replacement_branches.py", "replacement_model.py", "check_frozen_lane.py", "check_config_fallbacks.py", "check_config_task_types.py", "check_config_task_purpose.py", "check_config_lane.py", "check_config_apply.py", "check_config_probe.py", "check_config_install.py", "check_config_toml.py", "check_config_transaction.py", "model_config_transaction_model.py"):
         result = subprocess.run([sys.executable, str(ROOT / "scripts" / check)],
                                 text=True, capture_output=True)
         if result.returncode != 0:
@@ -387,7 +387,6 @@ def check_handoff_contract() -> None:
     for shell, filename, expected in (
         (HERDR, "HERDR_ROLE_DISPATCH_PACKET.md", ("Coordinator pane", "Worker pane")),
         (APP, "APP_ROLE_DISPATCH_PACKET.md", ("Coordinator task", "Coordinator host", "Terminal 回传合同")),
-        (ORCA, "ORCA_ROLE_DISPATCH_PACKET.md", ("Orca runtime/host/terminal", "Coordinator terminal")),
     ):
         path = shell / "assets" / filename
         blocks = re.findall(r"```text\n(.*?)\n```", path.read_text(), re.S)
@@ -445,9 +444,6 @@ def check_context_loading() -> None:
 
 
 def check_lane_wakeup() -> None:
-    subprocess.run([sys.executable, str(ROOT / "skills/delivery-pipeline-orca/scripts/check_pi_review_preflight.py")], check=True)
-    subprocess.run([sys.executable, str(SETUP / "scripts/check_config_review.py"),
-                    "--case", "orca-review-plan"], check=True)
     subprocess.run([sys.executable, str(SETUP / "scripts/check_config_review.py"),
                     "--case", "later-round-plan"], check=True)
     subprocess.run([sys.executable, str(HERDR / "scripts/check_review_dispatch.py"),
@@ -556,143 +552,17 @@ def check_app_shell() -> None:
 
 
 def check_orca_contract() -> None:
-    preflight = ORCA / "scripts" / "preflight.py"
-    overlay = ORCA / "scripts" / "registry_overlay.py"
-    audit_script = ORCA / "scripts" / "lane_cleanup_audit.py"
-    if not is_executable(audit_script):
-        record("Orca lane cleanup audit helper must exist and remain executable")
-    else:
-        result = subprocess.run(
-            [sys.executable, str(audit_script), "--self-test"],
-            text=True,
-            capture_output=True,
-            env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
-        )
-        if result.returncode != 0:
-            record(
-                f"Orca lane cleanup audit self-test failed: {result.stdout}{result.stderr}"
-            )
-    lifecycle = ORCA / "scripts" / "worker_lifecycle.py"
-    if not is_executable(lifecycle):
-        record("Orca worker lifecycle helper must exist and remain executable")
-    else:
-        result = subprocess.run(
-            [sys.executable, str(lifecycle), "self-test"],
-            text=True,
-            capture_output=True,
-            env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
-        )
-        if result.returncode != 0:
-            record(
-                f"Orca worker lifecycle self-test failed: {result.stdout}{result.stderr}"
-            )
-    project_lifecycle = ORCA / "scripts" / "project_lifecycle.py"
-    if not is_executable(project_lifecycle):
-        record("Orca project lifecycle helper must exist and remain executable")
-    else:
-        result = subprocess.run(
-            [sys.executable, str(project_lifecycle), "self-test"],
-            text=True,
-            capture_output=True,
-            env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
-        )
-        if result.returncode != 0:
-            record(
-                f"Orca project lifecycle self-test failed: {result.stdout}{result.stderr}"
-            )
-    recovery = ORCA / "scripts" / "recovery.py"
-    recovery_check = ORCA / "scripts" / "recovery_check.py"
-    for path in (recovery, recovery_check):
-        if not is_executable(path):
-            record(
-                f"Orca recovery helper must exist and remain executable: {path.name}"
-            )
-    if recovery_check.exists():
-        result = subprocess.run(
-            [sys.executable, str(recovery_check)],
-            text=True,
-            capture_output=True,
-            env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
-        )
-        if result.returncode != 0:
-            record(f"Orca recovery check failed: {result.stdout}{result.stderr}")
-    browser_gate = ORCA / "scripts" / "browser_gate.py"
-    browser_gate_check = ORCA / "scripts" / "browser_gate_check.py"
-    for path in (browser_gate, browser_gate_check):
-        if not is_executable(path):
-            record(
-                f"Orca browser gate helper must exist and remain executable: {path.name}"
-            )
-    if browser_gate_check.exists():
-        result = subprocess.run(
-            [sys.executable, str(browser_gate_check)],
-            text=True,
-            capture_output=True,
-            env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
-        )
-        if result.returncode != 0:
-            record(f"Orca browser gate check failed: {result.stdout}{result.stderr}")
-    provider_gate = ORCA / "scripts" / "provider_mutation.py"
-    provider_gate_check = ORCA / "scripts" / "provider_mutation_check.py"
-    for path in (provider_gate, provider_gate_check):
-        if not is_executable(path):
-            record(
-                f"Orca provider mutation gate helper must exist and remain executable: {path.name}"
-            )
-    if provider_gate_check.exists():
-        result = subprocess.run(
-            [sys.executable, str(provider_gate_check)],
-            text=True,
-            capture_output=True,
-            env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
-        )
-        if result.returncode != 0:
-            record(
-                f"Orca provider mutation gate check failed: {result.stdout}{result.stderr}"
-            )
-    publication_gate = ORCA / "scripts" / "remote_publication.py"
-    publication_gate_check = ORCA / "scripts" / "remote_publication_check.py"
-    for path in (publication_gate, publication_gate_check):
-        if not is_executable(path):
-            record(
-                f"Orca remote publication gate helper must exist and remain executable: {path.name}"
-            )
-    if publication_gate_check.exists():
-        result = subprocess.run(
-            [sys.executable, str(publication_gate_check)],
-            text=True,
-            capture_output=True,
-            env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
-        )
-        if result.returncode != 0:
-            record(
-                f"Orca remote publication gate check failed: {result.stdout}{result.stderr}"
-            )
-    if not is_executable(overlay):
-        record("Orca registry overlay helper must exist and remain executable")
-    else:
-        result = subprocess.run(
-            [sys.executable, str(overlay), "self-test"],
-            text=True,
-            capture_output=True,
-            env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
-        )
-        if result.returncode != 0:
-            record(
-                f"Orca registry overlay self-test failed: {result.stdout}{result.stderr}"
-            )
-    if not is_executable(preflight):
-        record("Orca preflight helper must exist and remain executable")
-    else:
-        result = subprocess.run(
-            [sys.executable, str(preflight), "self-test"],
-            text=True,
-            capture_output=True,
-            env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
-        )
-        if result.returncode != 0:
-            record(f"Orca preflight self-test failed: {result.stdout}{result.stderr}")
-    check_skill_links(ORCA / "SKILL.md")
+    """ADR-0030：Orca 壳只有 driver_run 与 packet；执行状态归 Orca 原生。"""
+    run = ORCA / "scripts" / "driver_run.py"
+    if not is_executable(run):
+        record("Orca driver_run must exist and remain executable")
+        return
+    result = subprocess.run([sys.executable, str(ORCA / "scripts" / "driver_run_check.py")],
+                            text=True, capture_output=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+    if result.returncode != 0:
+        record(f"Orca driver_run check failed: {(result.stdout + result.stderr).strip()[-400:]}")
+    for path in (ORCA / "SKILL.md", ORCA / "assets" / "ORCA_ROLE_DISPATCH_PACKET.md"):
+        check_skill_links(path)
 
 
 def check_t3code_contract() -> None:

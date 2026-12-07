@@ -17,9 +17,8 @@ T3 管理的 worktree 里，T3 专属的派发与生命周期合同共置在该�
 Lody 交付入口为 `delivery-pipeline-lody`：worker 是带 Lody-managed worktree 的 Lody session，
 最终回复作为 Operation 结果投递回 coordinator。
 Codex App native task/worktree 保持显式特殊 transport，入口为 `delivery-pipeline-codex-app`，其
-packet 与 references 全部共置在该壳内。`delivery-pipeline-orca` 是严格绑定 Orca 的独立入口：
-读取当前 binary 的 version-matched guide；runtime、discovery、worker policy、identity 或当前
-operation capability 缺证据时明确返回 `dispatch unavailable`，不 fallback 到 Herdr/Codex App。
+packet 与 references 全部共置在该壳内。`delivery-pipeline-orca` 是 Orca 薄 transport：
+Orca 终端或 bot 当 coordinator，Orca 原生 worker 干活；不 fallback 到 Herdr/Codex App。
 
 ## Worker 配置
 
@@ -44,8 +43,7 @@ Coordinator 不在配置中，当前会话使用什么 agent/model，就由什�
 - Herdr CLI：canonical CLI 主干的 terminal multiplexer。
 - T3 Code：`delivery-pipeline-t3code` 壳所需；coordinator 运行在 project 根为本仓 Source Worktree 的 T3 线程里。
 - Lody：`delivery-pipeline-lody` 壳所需；coordinator 运行在 local project 为 Git 仓库（`isGit: true`）且根为本仓 Source Worktree 的 Lody session 里。
-- Orca CLI：独立 `delivery-pipeline-orca` 入口；必须能从当前 runtime 读取 version-matched
-  `orca-cli` 与 `orchestration` guide。
+- Orca 1.4+：`delivery-pipeline-orca` 所需；coordinator 必须跑在 Orca 终端或 bot 内。
 - Owner skills：机器可读清单在 `skill-bundle.json` 的 `requires`；安装器末尾诊断 owner skills
   与四个 CLI，不阻塞安装。
 
@@ -133,14 +131,10 @@ Lody-managed worktree 的 `lody_session_create` 子 session，先对齐 packet �
 使用 $delivery-pipeline-orca 继续 <Epic、Map、Spec 或 ticket Issue>。
 ```
 
-Orca 入口复用同一 version 4 CLI worker 配置与 owner 合同。每次 operation 前只固定一个 Orca
-executable，读取该 binary 的 version-matched `orca-cli`/`orchestration` guide，核对 runtime、目标
-host、terminal identity、`skills installed --json` 精确发现与本次 operation 的 capabilities。shared
-agent/model/effort 字段是 caller-declared evidence 指针；helper 是纯核验器：结构成功只
-返回 `preflight-ready` 与 `authority: false`，coordinator 读回原生 source 后才授权。证据缺失或
-Unknown 即明确 `blocked` / `dispatch unavailable`，不 fallback 到 Herdr/Codex App；安装与静态
-validator 通过不证明 Orca 真机 operation 可运行。dispatch、批级并发与 FIFO settlement 合同见
-`skills/delivery-pipeline-orca/references/orca-dispatch.md`。
+coordinator 跑在 Orca 内（终端或 bot，带 `ORCA_TERMINAL_HANDLE`）。`scripts/driver_run.py` 用
+`orca worktree create` 建 Execution Worktree，按冻结的 agent/model/effort 调
+`orca orchestration worker-start`，把 Orca `worker_done` 唤醒里的 `LANE_DONE` 行交回 Driver，收口时释放
+worker。Run/Task/Dispatch 状态归 Orca；lane registry 只记业务状态和 `orca.dispatch_id`。见 ADR-0030。
 
 ### Epic 调度
 

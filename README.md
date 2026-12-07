@@ -18,10 +18,8 @@ that shell. T3 Code delivery enters through `delivery-pipeline-t3code`: workers 
 in that shell. Lody delivery enters through `delivery-pipeline-lody`: workers are Lody sessions with
 Lody-managed worktrees, and their final replies return as Operation results. Codex App native tasks/worktrees remain an explicit transport exception,
 exposed by `delivery-pipeline-codex-app` with all App-specific packets and references co-located
-inside that shell. `delivery-pipeline-orca` is a separate, Orca-bound entrypoint: it reads the
-active binary's version-matched guides and blocks with `dispatch unavailable` when runtime,
-discovery, worker-policy, identity, or operation capability evidence is missing. It never falls
-back to Herdr or Codex App.
+inside that shell. `delivery-pipeline-orca` is a thin Orca transport: an Orca terminal or bot is the
+coordinator, and Orca's native workers do the work. It never falls back to Herdr or Codex App.
 
 ## Worker Configuration
 
@@ -48,8 +46,7 @@ lane kinds and runtime mapping are owned by
   root is this repo's Source Worktree.
 - Lody for the `delivery-pipeline-lody` shell; the coordinator runs in a Lody session whose local project
   is a Git repository (`isGit: true`) rooted at this repo's Source Worktree.
-- Orca CLI for the independent `delivery-pipeline-orca` entrypoint; its current-runtime
-  `orca-cli` and `orchestration` guides must be readable.
+- Orca 1.4+ for `delivery-pipeline-orca`; the coordinator must run inside an Orca terminal or bot.
 - Owner skills: the machine-readable list is `skill-bundle.json` (`requires`); the installer diagnoses
   owners and all four CLIs without blocking installation.
 
@@ -145,15 +142,11 @@ Contracts live in `skills/delivery-pipeline-lody/references/`.
 Use $delivery-pipeline-orca with <Epic, Map, Spec, or ticket issue>.
 ```
 
-The Orca entrypoint reuses the same version 4 CLI worker configuration and owner contracts. Each
-operation fixes one Orca executable, reads that binary's version-matched `orca-cli`/`orchestration` guides,
-and verifies runtime, target host, terminal identity, exact `skills installed --json` discovery, and the
-operation's capabilities. Shared agent/model/effort fields are caller-declared evidence pointers; helpers
-are pure validators: structural success is `preflight-ready` with `authority: false`, and the
-coordinator authorizes only after reading the native source. Missing or Unknown evidence returns a visible
-`blocked` / `dispatch unavailable`; the entrypoint never falls back to Herdr/Codex App, and installation
-plus static validation do not prove a live Orca operation. The dispatch, batch-concurrency, and FIFO
-settlement contract lives in `skills/delivery-pipeline-orca/references/orca-dispatch.md`.
+The coordinator runs inside Orca (terminal or bot, with `ORCA_TERMINAL_HANDLE`). `scripts/driver_run.py`
+creates each Execution Worktree with `orca worktree create`, starts the worker with the frozen
+agent/model/effort through `orca orchestration worker-start`, hands the `LANE_DONE` line from Orca's
+`worker_done` wake back to the Driver, and releases the worker at closeout. Orca owns Run/Task/Dispatch
+state; the lane registry keeps only business state and `orca.dispatch_id`. See ADR-0030.
 
 ### Epic scheduling
 
