@@ -552,16 +552,18 @@ def check_app_shell() -> None:
 
 
 def check_orca_contract() -> None:
-    """ADR-0030：Orca 壳只有 driver_run 与 packet；执行状态归 Orca 原生。"""
+    """ADR-0030、ADR-0031：Orca 壳的 dispatch 与规划 lane 执行器；执行状态归 Orca 原生。"""
     run = ORCA / "scripts" / "driver_run.py"
     if not is_executable(run):
         record("Orca driver_run must exist and remain executable")
         return
-    result = subprocess.run([sys.executable, str(ORCA / "scripts" / "driver_run_check.py")],
-                            text=True, capture_output=True, env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
-    if result.returncode != 0:
-        record(f"Orca driver_run check failed: {(result.stdout + result.stderr).strip()[-400:]}")
-    for path in (ORCA / "SKILL.md", ORCA / "assets" / "ORCA_ROLE_DISPATCH_PACKET.md"):
+    for check in ("driver_run_check.py", "planning_check.py"):
+        result = subprocess.run([sys.executable, str(ORCA / "scripts" / check)], text=True, capture_output=True,
+                                env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+        if result.returncode != 0:
+            record(f"Orca {check} failed: {(result.stdout + result.stderr).strip()[-400:]}")
+    for path in (ORCA / "SKILL.md", ORCA / "assets" / "ORCA_ROLE_DISPATCH_PACKET.md",
+                 ORCA / "assets" / "ORCA_PLANNING_PACKET.md"):
         check_skill_links(path)
 
 

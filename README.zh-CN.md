@@ -134,7 +134,7 @@ Lody-managed worktree 的 `lody_session_create` 子 session，先对齐 packet �
 coordinator 跑在 Orca 内（终端或 bot，带 `ORCA_TERMINAL_HANDLE`）。`scripts/driver_run.py` 用
 `orca worktree create` 建 Execution Worktree，按冻结的 agent/model/effort 调
 `orca orchestration worker-start`，把 Orca `worker_done` 唤醒里的 `LANE_DONE` 行交回 Driver，收口时释放
-worker。Run/Task/Dispatch 状态归 Orca；lane registry 只记业务状态和 `orca.dispatch_id`。见 ADR-0030。
+worker。Run/Task/Dispatch 状态归 Orca；lane registry 只记业务状态和 `orca.dispatch_id`。规划也由 Orca worker 执行：discovery gate 并发派发阻塞已解除的 `wayfinder:map` 子票，以 Linear 关闭为完成；spec、tickets、publish gate 各起一个 owner worker；带 `epic.json` 的 Epic 目录为每个已解锁 MMF 起一个 map coordinator worker。每个 worker 的 harness 与模型都取 `model-roles.json`。见 ADR-0030、ADR-0031。
 
 ### Epic 调度
 

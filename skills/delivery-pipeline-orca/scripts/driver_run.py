@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
-"""Orca 壳的 Driver run 循环（ADR-0026、ADR-0030）。
+"""Orca 壳的 Driver run 循环（ADR-0026、ADR-0030、ADR-0031）。
 
 Orca 原生拥有执行状态：Run/Task/Dispatch、worker 生命周期、重试链与自动释放。
-本壳只做三件事：建 Execution Worktree 并按 frozen 模型 `worker-start`；把 worker_done 里的
-LANE_DONE 行交回 Driver；lane 收口后幂等 `worker-release`。lane registry 只记业务状态与
-`orca.dispatch_id` 一个坐标，不复制 Run/Task/Dispatch 状态。
+本壳做四件事：建 Execution Worktree 并按 frozen 模型 `worker-start`；把规划 Action（invoke_owner、
+Epic 的 open_map）派给规划 worker（planning.py）；把 worker_done 的终态行交回 Driver；lane 收口后幂等
+`worker-release`。lane registry 只记业务状态与 `orca.dispatch_id` 一个坐标，不复制 Run/Task/Dispatch 状态。
 
 命令：
-  driver_run.py run <map_dir>    coordinator 每次唤醒调一次
-  driver_run.py wake <map_dir>   Orca 用 worker_done 唤醒 coordinator 后调用：先交回终态行再 run
-退出码：0 = 无需 LLM（wait 或已由程序执行完）；10 = 需要 coordinator 执行打印的 Action；1 = 错误。
+  driver_run.py run <dir>    coordinator 每次唤醒调一次；dir 含 epic.json 时按 Epic 推进，否则是 map 目录
+  driver_run.py wake <dir>   Orca 用 worker_done 唤醒 coordinator 后调用：先交回终态行再 run
+退出码：0 = 无需 LLM（wait、规划 worker 仍在跑或已由程序执行完）；10 = 需要 coordinator 执行打印的
+Action（带 planning_blocked 时先处理被拒的规划 lane）；1 = 错误。
 """
 
 from __future__ import annotations
@@ -17,8 +18,6 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import fcntl
 import json
-import os
-import subprocess
 import sys
 from pathlib import Path
 
@@ -28,35 +27,16 @@ sys.path.insert(0, str(HERE.parents[1] / "delivery-pipeline-setup" / "scripts"))
 import driver  # noqa: E402
 import lane_registry  # noqa: E402
 import model_config  # noqa: E402
+import planning  # noqa: E402
+from orca_cli import config, coordinator, orca  # noqa: E402
 
 PACKET = HERE.parent / "assets" / "ORCA_ROLE_DISPATCH_PACKET.md"
-DEFAULT_ORCA = "/Applications/Orca.app/Contents/Resources/bin/orca"
-
-
-# ---------- Orca CLI：一个可执行文件，一个 JSON 信封 ----------
-
-def orca(*args: str) -> dict:
-    exe = os.environ.get("ORCA_CLI_COMMAND") or DEFAULT_ORCA
-    out = subprocess.run([exe, *args, "--json"], capture_output=True, text=True)
-    try:
-        reply = json.loads(out.stdout)
-    except json.JSONDecodeError:
-        reply = {}
-    if out.returncode != 0 or not reply.get("ok"):
-        error = reply.get("error") or {}
-        raise RuntimeError(f"orca {' '.join(args[:2])}: {error.get('code') or out.returncode}: "
-                           f"{error.get('message') or out.stderr.strip()}")
-    return reply["result"]
-
-
-def coordinator() -> str | None:
-    return os.environ.get("ORCA_TERMINAL_HANDLE")
 
 
 # ---------- dispatch：建树 → 冻结模型 → registry 意图 → worker-start → 回执 ----------
 
 def freeze(args: dict) -> dict:
-    document = model_config.load_document(model_config.cli_config_path())
+    document = config()
     task = args["task"]
     if task == "integration" and task not in model_config.normalize_work_entries(document):
         task = next(iter(model_config.normalize_work_entries(document)), task)
@@ -146,8 +126,10 @@ def wake(map_dir: Path) -> None:
     if not handle:
         raise RuntimeError("wake 需要在 Orca 终端内运行（ORCA_TERMINAL_HANDLE 缺失）")
     messages = orca("orchestration", "check", "--terminal", handle, "--all")["messages"]
-    for line in lane_done_lines(messages, driver.closeout.latest_rows(map_dir)):
-        driver.signal(map_dir, line)
+    if not (map_dir / "epic.json").exists():
+        for line in lane_done_lines(messages, driver.closeout.latest_rows(map_dir)):
+            driver.signal(map_dir, line)
+    planning.consume(map_dir, messages)
     orca("orchestration", "check", "--terminal", handle)
 
 
@@ -165,7 +147,18 @@ def exec_closeout(map_dir: Path, state, action):
     return receipt
 
 
-EXECUTORS = {"dispatch": exec_dispatch, "closeout": exec_closeout}
+EXECUTORS = {"dispatch": exec_dispatch, "closeout": exec_closeout, "invoke_owner": planning.exec_owner}
+
+
+def step(d: Path) -> tuple[dict, int]:
+    """跑到交回点；规划 worker 仍在跑的等待不唤醒 LLM，rejected 规划 lane 一律交回。"""
+    epic = (d / "epic.json").exists()
+    action = planning.run_epic(d) if epic else driver.run(d, EXECUTORS)
+    stuck = planning.blocked(d)
+    if stuck:
+        return {**action, "planning_blocked": stuck}, 10
+    quiet = planning.waiting(d, action) or not driver.wakes_llm(action)
+    return action, 0 if quiet else 10
 
 
 def main(argv: list[str]) -> int:
@@ -178,12 +171,12 @@ def main(argv: list[str]) -> int:
             fcntl.flock(guard, fcntl.LOCK_EX)
             if argv[0] == "wake":
                 wake(map_dir)
-            action = driver.run(map_dir, EXECUTORS)
+            action, code = step(map_dir)
     except (ValueError, RuntimeError, OSError) as error:
         print(json.dumps({"error": str(error)}, ensure_ascii=False))
         return 1
     print(json.dumps(action, ensure_ascii=False))
-    return 10 if driver.wakes_llm(action) else 0
+    return code
 
 
 if __name__ == "__main__":

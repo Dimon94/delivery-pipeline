@@ -146,7 +146,11 @@ The coordinator runs inside Orca (terminal or bot, with `ORCA_TERMINAL_HANDLE`).
 creates each Execution Worktree with `orca worktree create`, starts the worker with the frozen
 agent/model/effort through `orca orchestration worker-start`, hands the `LANE_DONE` line from Orca's
 `worker_done` wake back to the Driver, and releases the worker at closeout. Orca owns Run/Task/Dispatch
-state; the lane registry keeps only business state and `orca.dispatch_id`. See ADR-0030.
+state; the lane registry keeps only business state and `orca.dispatch_id`. Planning runs on Orca workers too:
+the discovery gate dispatches ready `wayfinder:map` children in parallel and treats Linear closure as done;
+spec, tickets, and publish gates each start one owner worker; an Epic directory with `epic.json` starts one
+map coordinator worker per unblocked MMF. Every worker's harness and model come from `model-roles.json`.
+See ADR-0030 and ADR-0031.
 
 ### Epic scheduling
 

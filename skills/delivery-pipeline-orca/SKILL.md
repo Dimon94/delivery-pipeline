@@ -10,7 +10,16 @@ disable-model-invocation: true
 Run 循环；本文件只声明哪些 Action 由本壳程序执行。执行状态（Run/Task/Dispatch、worker 存活、重试链、
 自动释放）归 Orca；lane registry 只记业务状态和 `orca.dispatch_id`。
 
-Epic 输入按 `../delivery-pipeline/references/epic-scheduling.md` 从 Issue 恢复各 MMF，使用本壳派发和等待终态。
+入口按票型选目录，之后都是同一个 run 循环：
+
+- 地图（`wayfinder:map`）、Spec 或多 ticket 票：按 canonical 初始化 map 目录（`driver.py init <map 目录> <票号>`），
+  Driver 从票面已具备的 gate 继续。
+- Epic：按 `../delivery-pipeline/references/epic-scheduling.md` §建立或恢复 建候选表，写入 Epic 目录的
+  `epic.json`（`{"epic": <票号>, "candidates": [{"mmf", "blocked_by"}]}`）；每个 MMF 由一个 map coordinator
+  worker 在 `<Epic 目录>/maps/<MMF>` 推进。
+
+模型与 harness 一律取 `delivery-pipeline-setup` 写的 `model-roles.json`：owner 与 map coordinator 用规划任务类型，
+地图子票用与其标签同名的任务类型，未配置时 grilling/prototype 用 design、其余用规划任务类型。
 
 ## Run 循环
 
@@ -29,11 +38,20 @@ Epic 输入按 `../delivery-pipeline/references/epic-scheduling.md` 从 Issue �
    沉默或无法验证的 worker 不授权自动恢复，交用户。
 5. `closeout` 由本壳执行：core 收口（删树删分支）成功后对该 lane 的 dispatch 调 `worker-release`；
    失败回 `close_pending`。
+6. `invoke_owner` 由本壳执行，规划 worker 在本 coordinator 的工作区运行并保持打开，便于用户直接对话：
+   - `discovery` gate：读地图子票与 blockedBy 关系，阻塞全部关闭的子票按 `dispatch.parallel` 并发派发；
+     子票由 worker 自己写 resolution 并关闭，Linear 读回全部关闭后 gate 记为地图 URL。
+   - 其他 gate：一个 owner worker 执行 owner skill，`OWNER_DONE` 回执经 wake 写入 Driver。
+   - Epic 的 `open_map`：一个 map coordinator worker，`MAP_DONE` 后解锁被它阻塞的 MMF。
+   规划 lane 状态在 `<目录>/planning/`。run 输出带 `planning_blocked` 时，逐条处理被拒的 lane（读 worker 输出、
+   向用户确认），处理后删除对应记录文件即可重新派发。`handoff_epic` 与 review lane 仍交回 coordinator。
 
-完成标准：Driver 输出 `done`；Orca worker 已释放，Execution Worktree、registry 与 Integration branch 一致，
+完成标准：Driver 输出 `done`（Epic 为每个 MMF 收到 `MAP_DONE`）；Orca worker 已释放，Execution Worktree、registry 与 Integration branch 一致，
 其余完成标准沿用 canonical 主干。
 
 ## References
 
 - `scripts/driver_run.py`：Driver run 循环与 Orca dispatch / wake / closeout 执行器。
-- `assets/ORCA_ROLE_DISPATCH_PACKET.md`：worker packet 模板。
+- `scripts/planning.py`：规划 lane（owner、地图子票 frontier、Epic map coordinator）。
+- `assets/ORCA_ROLE_DISPATCH_PACKET.md`：实施 worker packet 模板。
+- `assets/ORCA_PLANNING_PACKET.md`：规划 worker 合同。

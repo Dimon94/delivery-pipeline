@@ -40,7 +40,14 @@ if verb == "create":
                     get("--base-branch")], check=True)
     print(json.dumps({"ok": True, "result": {"worktree": {"path": path}}}))
     raise SystemExit(0)
-result = {"worker-start": {"dispatchId": "ctx_1", "runId": "run_1", "state": "ready"},
+if verb == "issue":
+    node = dict(state["linear"][args[2]])
+    node.setdefault("relations", [])
+    print(json.dumps({"ok": True, "result": node}))
+    raise SystemExit(0)
+log = open(os.environ["FAKE_ORCA_STATE"] + ".log").read()
+n = log.count('"worker-start"')
+result = {"worker-start": {"dispatchId": f"ctx_{n}", "runId": f"run_{n}", "state": "ready"},
           "check": {"messages": state.get("messages", [])},
           "worker-release": {"released": True}}[verb]
 print(json.dumps({"ok": True, "result": result}))
