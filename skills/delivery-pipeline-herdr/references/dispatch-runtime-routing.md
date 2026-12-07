@@ -92,8 +92,10 @@ known mismatch 返回 `REVIEW_BLOCKED` 并保存全部 findings；不得自动�
 
 ## 有序候选的只读 preflight 输入
 
-非空参与池要求 `--evidence` 为本 request 的当前 ProbeEvidence envelope（request_id、observed_at、
-sources、capabilities）。生产 dispatch 在任何 packet/Registry/pane mutation 前调用本壳
+非空参与池使用本 request 的 ProbeEvidence（request_id、observed_at、sources、capabilities）。
+Driver 用 `--probe-review <输出路径>` 在派发时采集参与工具及本机网关的模型元数据，沿用 Setup
+归一化并保存到本 map 的 `evidence/`。手动派发可用 `--evidence` 传入本 request 的 ProbeEvidence。
+生产 dispatch 在更新 packet、写 Registry 或创建 pane 前调用本壳
 `native_review_preflight.preflight_review_candidates`；`--native-capabilities` 外部自述文件不再授权派发，
 非空池传入此参数会拒绝。canonical CLI 的文件输入仅用于纯计划接口，不能替代 Adapter 现场来源。
 

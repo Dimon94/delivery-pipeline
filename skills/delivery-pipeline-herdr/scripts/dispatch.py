@@ -3,7 +3,7 @@
 确认 working → 挂 watcher → 回写 running。成功只打印一行 JSON 坐标；失败写 setup_blocked。
 
 用法：
-  dispatch.py --evidence <capability.json> --task <task type>
+  dispatch.py (--evidence <capability.json> | --probe-review <output.json>) --task <task type>
               --output-mode <mode> --lane <lane_id> --work-item <url> --title <pane label>
               --worktree <abs> --branch <branch> --base <sha> --packet <abs> --registry <abs .md>
               --map-registry <abs map registry .md | none>
@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import http.client
 import importlib.util
 import json
 import os
@@ -76,6 +77,27 @@ def load_module(name: str, path: Path):
 
 def load_model_config():
     return load_module("model_config", MODEL_CONFIG)
+
+
+def probe_review(mc, cells, request_id):
+    """沿用 Setup 的归一化，只探测本轮参与的 harness 和本机网关。"""
+    agents = {entry["agent"] for cell in cells for entry in [cell, *cell["candidates"]]}
+    harnesses = mc.collect_harnesses(agents)
+    gateway = {"status": "unknown"}
+    if any(source.get("route") == "gateway" for source in harnesses.values()):
+        connection = http.client.HTTPConnection("127.0.0.1", 3425, timeout=4)
+        try:
+            connection.request("GET", "/v1/models")
+            response = connection.getresponse()
+            if response.status == 200:
+                body = json.loads(response.read(4 << 20))
+                if isinstance(body, dict) and isinstance(body.get("data"), list):
+                    gateway = {"status": "ok", "data": body["data"]}
+        except (OSError, ValueError, http.client.HTTPException):
+            pass  # 网关来源 Unknown；直连等其他来源按 Setup 合同继续判断。
+        finally:
+            connection.close()
+    return {"api_version": 1, **mc.probe({"harnesses": harnesses, "gateway": gateway}, request_id)}
 
 
 def agent_name(lane: str) -> str:
@@ -290,7 +312,10 @@ def deliver_codex_prompt(name: str, pane_id: str, prompt: str, *, review: bool) 
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    for flag in ("evidence", "task", "output-mode", "lane", "work-item", "title",
+    evidence_source = parser.add_mutually_exclusive_group(required="--recover-review" not in sys.argv)
+    evidence_source.add_argument("--evidence")
+    evidence_source.add_argument("--probe-review", type=Path, help="现场采集本次评审的能力证据并保存到此路径")
+    for flag in ("task", "output-mode", "lane", "work-item", "title",
                  "worktree", "branch", "base", "packet", "registry", "map-registry"):
         parser.add_argument(f"--{flag}", required="--recover-review" not in sys.argv)
     parser.add_argument("--config", help="可选配置路径，仅正式 review 接受替代路径")
@@ -314,6 +339,8 @@ def main() -> int:
     parser.add_argument('--interface-changed', action='store_true')
     parser.add_argument('--dependencies-changed', action='store_true')
     args = parser.parse_args()
+    if args.probe_review and args.task != "review":
+        parser.error("--probe-review requires review task")
     if args.recover_review:
         from review_recovery import recover
         try:
@@ -351,8 +378,10 @@ def main() -> int:
             contributions = dict(map_rows)
             for source in args.implementation_registry or []:
                 contributions.update(lane_registry.rows(Path(source)))
-            identities = lane_registry.collect_implementation_identities(contributions, maps[0]['base_commit'])
-            round_context = prepare_round(rounds, round_no=args.round, base=args.base,
+            fixed_point = maps[0]['base_commit']
+            identities = lane_registry.collect_implementation_identities(contributions, fixed_point)
+            # Driver 的 --base 是执行树起点（集成 HEAD）；手动入口仍沿用原账本坐标。
+            round_context = prepare_round(rounds, round_no=args.round, base=fixed_point if args.probe_review else args.base,
                 head=args.review_head, request_id=args.request_id, implementations=identities,
                 interface_changed=args.interface_changed, dependencies_changed=args.dependencies_changed)
             if round_context['action'] == 'reuse':
@@ -373,7 +402,7 @@ def main() -> int:
             if args.task != "review" and requested != config.resolve():
                 raise DispatchError("work dispatch requires the setup model-roles.json")
             config = requested
-        evidence = json.loads(Path(args.evidence).expanduser().read_text())
+        evidence = json.loads(Path(args.evidence).expanduser().read_text()) if args.evidence else None
         review = None
         if args.task == "review":
             if (args.review_scope != "whole-change" or args.output_mode != "verdict"
@@ -399,10 +428,16 @@ def main() -> int:
             if round_context is not None:
                 implementations = round_context['implementations']
             document = mc.load_document(config)
-            participating = dict.fromkeys(["standards", *args.required_axes])
+            participating = {axis: document["review"]["whole-change"][axis]
+                             for axis in dict.fromkeys(["standards", *args.required_axes])}
+            if args.probe_review:
+                evidence = probe_review(mc, participating.values(), args.request_id)
+                if not args.preflight_only:
+                    probe_path = args.probe_review.expanduser()
+                    probe_path.parent.mkdir(parents=True, exist_ok=True)
+                    probe_path.write_text(json.dumps(evidence, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
             pools = {axis: [mc.triple(cell), *cell["candidates"]]
-                     for axis in participating
-                     if (cell := document["review"]["whole-change"][axis]).get("candidates")}
+                     for axis, cell in participating.items() if cell.get("candidates")}
             native = {}
             if pools:
                 if args.native_capabilities:

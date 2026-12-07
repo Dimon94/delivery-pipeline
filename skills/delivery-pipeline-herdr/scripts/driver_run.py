@@ -2,7 +2,8 @@
 """Herdr 壳的 Driver run 循环（ADR-0026 决策 1、4）。
 
 在 core `driver.run` 上追加 Herdr 执行器。dispatch：建 Execution Worktree、按派发模板渲染
-packet、调 `dispatch.py`。closeout：core 收口成功后关闭本 lane 的 pane。缺 `dispatch.evidence`、`transport.herdr.worktrees_root` 或执行失败时交回 coordinator。
+packet、调 `dispatch.py`。整体评审由派发入口采集本次请求的能力证据。closeout：core 收口成功后关闭本 lane 的 pane。
+缺派发配置或执行失败时交回 coordinator。
 
 命令：
   driver_run.py run <map_dir>                 coordinator 每次唤醒调一次
@@ -15,9 +16,12 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import re
+import shlex
 import subprocess
 import sys
 from pathlib import Path
+from uuid import uuid4
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1] / "delivery-pipeline" / "scripts"))
@@ -29,15 +33,63 @@ PACKET = HERE.parent / "assets" / "HERDR_ROLE_DISPATCH_PACKET.md"
 ROLE_LABELS = {"integration": "合并", "testing": "测试", "review": "评审"}
 
 
-def review_owner() -> dict | None:
+def resolve_owner(name: str) -> dict | None:
     for env, default in (("PI_HOME", "~/.pi"), ("CODEX_HOME", "~/.codex"),
                          ("CLAUDE_HOME", "~/.claude"), ("AGENTS_HOME", "~/.agents")):
         home = Path(os.environ.get(env) or default).expanduser()
         skills = home / "agent" / "skills" if env == "PI_HOME" else home / "skills"
-        path = skills / "code-review" / "SKILL.md"
+        path = skills / name / "SKILL.md"
         if path.is_file():
-            return {"name": "code-review", "path": str(path.resolve()), "label": "Herdr file-based owner invocation"}
+            frontmatter = path.read_text(encoding="utf-8").split("---", 2)
+            if len(frontmatter) == 3 and not frontmatter[0] and f"name: {name}" in frontmatter[1].splitlines():
+                return {"name": name, "path": str(path.resolve()), "label": "Herdr file-based owner invocation"}
     return None
+
+
+def whole_change_packet(map_dir, state, owner, fixed, head, lane, review):
+    d = state["driver"]
+    plan = d["plan"]
+    spec_refs = [str(ref) for ref in (d.get("gates", {}).get("spec"), plan.get("spec")) if ref]
+    sources = [f"Spec {spec_refs[0] if spec_refs else 'Unknown'}", f"冻结计划及逐票合同 {map_dir / driver.DRIVER_FILE}"]
+    # 用已确认的本地 Spec 或 map 内的 tracker 读回；只有远端坐标时由 worker 读原文。
+    local_specs = [Path(ref).expanduser() for ref in spec_refs]
+    local_specs.extend([Path("spec-readback.md"), Path("spec.md")])
+    decisions = None
+    for ref in local_specs:
+        path = map_dir / ref
+        if path.suffix == ".md" and path.is_file():
+            sources.append(f"本地 Spec {path.resolve()}")
+            section = re.search(r"^##[ \t]+Testing Decisions[ \t]*\n(.*?)(?=^#{1,2}[ \t]|\Z)",
+                                path.read_text(encoding="utf-8"), re.M | re.S)
+            if section:
+                decisions = section[1].strip()
+            break
+
+    checks = []
+    for ticket in plan["tickets"]:
+        item = ticket["id"]
+        contract = d.get("contracts", {}).get(item)
+        for brief in ticket.get("briefs") or ([contract] if contract else []):
+            checks.append(f"- {item} {brief['slice_id']}：{shlex.join(brief['check'])}。预期：{brief['expected']}")
+        if argv := ticket.get("scenario_check"):
+            checks.append(f"- {item} 整票场景：{shlex.join(argv)}")
+    if focus := plan.get("focused_checks"):
+        checks.append(f"- Map 聚焦检查：{focus}")
+    strategy = d.get("test_strategy") or plan.get("test_strategy") or {}
+    acceptance = [f"沿用已确认测试策略 {strategy.get('level', 'Unknown')}，在本轮 HEAD 核对逐票门禁及 Spec Testing Decisions。",
+                  *checks, "记录自动检查的命令、结果和场景映射，结束时工作树须干净。",
+                  "真机/人工项逐项记 Unknown 并说明待核证据，不计为自动检查失败。"]
+    if review:
+        testing = max((row for row in state["lanes"].values() if driver.is_whole_change_testing(row, d["map"])),
+                      key=lambda row: row["lane_id"])
+        sources.extend(["仓库 AGENTS.md 及其规范引用", f"整体测试证据 {testing.get('delivery') or 'Unknown'}"])
+        acceptance.extend(["对照本轮 HEAD 复用可核验的检查结果，补跑缺失的自动检查。",
+                           "按 Review Budget 交回独立 Standards / Spec verdict，阻断 finding 须带可跑反例。"])
+    report = map_dir / "evidence" / f"{lane}-{'verdict' if review else 'checks'}.md"
+    acceptance.append(f"保存结果到 {report}，按 Worker 合同输出终态行。")
+    fields = {"owner": owner, "scope": f"Map 整体变更 {fixed}..{head}；在只读范围内执行检查。",
+              "acceptance": "\n".join(acceptance), "inputs": "；".join(sources)}
+    return fields, ["", "## Spec Testing Decisions", "", decisions] if decisions else []
 
 
 def exec_dispatch(map_dir: Path, state, action):
@@ -50,28 +102,31 @@ def exec_dispatch(map_dir: Path, state, action):
     title = (ROLE_LABELS.get(a["task"])
              or ("测试" if str(a.get("work_item") or "").endswith("#testing") else None)
              or (herdr_cfg.get("labels") or {}).get(a["work_item"]))
-    if not (cfg.get("evidence") and root and integration and title and herdr_cfg.get("tab_prefix")):
+    review = a["task"] == "review"
+    testing = driver.is_whole_change_testing(a, state["driver"]["map"])
+    if not ((review or cfg.get("evidence")) and root and integration and title and herdr_cfg.get("tab_prefix")):
         return None  # 缺配置或中文短名：交回 coordinator 按壳合同派发
     lane = a["lane_id"]
-    review = a["task"] == "review"
-    if review:
-        owner = review_owner()
-        if not owner:
+    base = driver.run_git(integration, "rev-parse", "HEAD").stdout.strip()
+    spec_section = []
+    if review or testing:
+        owner = resolve_owner("code-review" if review else "bdd")
+        fixed = mrow.get("base_commit")
+        if not (owner and fixed and base):
             return None
-        try:
-            evidence = json.loads(Path(cfg["evidence"]).expanduser().read_text())
-        except (OSError, ValueError):
+        fixed_point = driver.run_git(integration, "rev-parse", "--verify", f"{fixed}^{{commit}}")
+        if fixed_point.returncode:
             return None
-        if not isinstance(evidence, dict):
-            return None
-        a["owner"] = owner
+        fields, spec_section = whole_change_packet(map_dir, state, owner, fixed_point.stdout.strip(), base, lane, review)
+        a.update(fields)
     worktree = (Path(integration) / Path(root).expanduser()).resolve() / lane
     branch = f"{mrow.get('integration_branch') or 'map'}--{lane}"
-    base = driver.run_git(integration, "rev-parse", "HEAD").stdout.strip()
     if not worktree.exists():
         added = driver.run_git(integration, "worktree", "add", "-b", branch, str(worktree), base)
         if added.returncode != 0:
             return None
+    elif (review or testing) and driver.run_git(str(worktree), "rev-parse", "HEAD").stdout.strip() != base:
+        return None
     registry = map_dir / f"registry-{lane}.md"
     a.update(worktree=str(worktree), branch=branch, base=base, registry=str(registry))
     packet = map_dir / "packets" / f"{lane}.md"
@@ -79,23 +134,28 @@ def exec_dispatch(map_dir: Path, state, action):
     worker_contract = [f"Worker 合同：{PACKET}，读取 Worker 执行节"]
     if review:
         ledger = map_dir / "review-budget" / f"{lane}.json"
-        worker_contract.extend([f"Review fixed point：{mrow.get('base_commit')}", f"Review Budget：{ledger}"])
-    packet.write_text(driver.render_packet(state, {**action, "args": a}, worker_contract))
-    cmd = [sys.executable, str(DISPATCH), "--evidence", cfg["evidence"],
+        request_id = f"{lane}-{uuid4().hex}"
+        probe = map_dir / "evidence" / f"probe-{request_id}.json"
+        worker_contract.extend([f"Review fixed point：{mrow.get('base_commit')}", f"Review Budget：{ledger}",
+                                f"Review 能力证据：{probe}"])
+    packet.write_text(driver.render_packet(state, {**action, "args": a}, [*worker_contract, *spec_section]))
+    cmd = [sys.executable, str(DISPATCH),
            "--task", a["task"], "--output-mode", a["output_mode"], "--lane", lane,
            "--work-item", a["work_item"], "--title", title, "--worktree", str(worktree),
            "--branch", branch, "--base", base, "--packet", str(packet),
            "--registry", str(registry), "--map-registry", mrow.get("_file") or "none",
            "--tab-prefix", str(herdr_cfg["tab_prefix"])]
     if review:
-        request_id = evidence.get("request_id") or lane
         cmd.extend(["--review-scope", "whole-change", "--required-axes", "standards", "spec",
-                    "--request-id", request_id, "--review-head", base, "--review-ledger", str(ledger)])
+                    "--request-id", request_id, "--review-head", base, "--review-ledger", str(ledger),
+                    "--probe-review", str(probe)])
         contribution_files = {row["_file"] for row in state["lanes"].values() if row.get("integrated_commit")}
         contributions = [str(path) for path in driver.closeout.registry_files(map_dir)
                          if str(path) in contribution_files and str(path) != mrow.get("_file")]
         if contributions:
             cmd.extend(["--implementation-registry", *contributions])
+    else:
+        cmd.extend(["--evidence", cfg["evidence"]])
     if a.get("merges"):
         cmd.extend(["--merges", str(a["merges"])])
     if a.get("ticket_mode"):

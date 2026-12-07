@@ -79,68 +79,127 @@ def check_closeout(root: Path):
     assert closeout([], {}) == ({"result": "closed"}, False)  # 已不在：幂等
 
 
-def check_review_dispatch(root: Path, integ: Path, base: dict):
-    """DD-695：以相对工作树根目录走 Driver → dispatch.py，替身只接管 Herdr I/O。"""
-    md = root / "map-review"
+def check_whole_change_dispatch(root: Path, integ: Path, base: dict, role: str):
+    """DD-695 / DD-705：从 Driver 走真实 dispatch.py，捕获首次提示。"""
+    md = root / f"map-{role}"
     md.mkdir()
     coord = {"tabs": [{"tab_id": "w1:t1", "label": "coord", "pane_count": 1, "workspace_id": "w1"}],
              "panes": [{"pane_id": "w1:p1", "tab_id": "w1:t1", "workspace_id": "w1"}]}
     (root / "state.json").write_text(json.dumps(coord))
+    (root / "calls.jsonl").write_text("")
     (root / "herdr").write_text(f"#!{sys.executable}\n" + DISPATCH_HERDR)
     (root / "watch").write_text("#!/bin/sh\nexit 0\n")
     for name in ("herdr", "watch"):
         (root / name).chmod(0o755)
-    _, evidence = fixture_config(root)
-    owner = root / ".agents" / "skills" / "code-review" / "SKILL.md"
-    owner.parent.mkdir(parents=True)
-    owner.write_text("---\nname: code-review\n---\n")
+    config, evidence = fixture_config(root)
+    owner_name = "code-review" if role == "review" else "bdd"
+    owner = root / ".agents" / "skills" / owner_name / "SKILL.md"
+    owner.parent.mkdir(parents=True, exist_ok=True)
+    owner.write_text(f"---\nname: {owner_name}\n---\n")
+    if role == "review":
+        document = json.loads(config.read_text())
+        document["review"]["whole-change"]["spec"]["candidates"] = [
+            {"agent": "pi", "model": "provider/model", "effort": "low"}]
+        config.write_text(json.dumps(document))
+    spec = md / "spec-readback.md"
+    spec.write_text("## Solution\n\n场景说明。\n\n## Testing Decisions\n\n"
+                    "- S1：运行 `python3 check.py --all`。\n"
+                    "- S2：在真机上人工签核窗口截图。\n\n## Dependencies\n\n无。\n")
+    testing_report = md / "testing-result.md"
+    testing_report.write_text("S1 PASS\nS2 Unknown\n")
     driver.write_json(md / "driver.json", {
         **base, "dispatch": {"evidence": str(evidence)},
-        "transport": {"herdr": {"worktrees_root": "review-worktrees", "tab_prefix": "M1 评审"}},
+        "test_strategy": {"level": "focused"},
+        "transport": {"herdr": {"worktrees_root": "whole-change-worktrees", "tab_prefix": "M1 整体检查"}},
     })
     map_registry = md / "registry.md"
     head = driver.run_git(str(integ), "rev-parse", "HEAD").stdout.strip()
-    driver.persist_lanes(md, [
+    fixed = driver.run_git(str(integ), "rev-parse", "HEAD^").stdout.strip()
+    lanes = [
         {"lane_id": "m1", "work_item": "m1", "role": "map", "state": "running", "output_mode": "none",
          "integration_worktree_path": str(integ), "integration_branch": "map",
-         "base_commit": head, "_file": str(map_registry)},
+         "base_commit": fixed, "_file": str(map_registry)},
         {"lane_id": "T1", "work_item": "T1", "role": "backend", "state": "closed", "output_mode": "commit",
          "map": "m1", "integrated_commit": head, "_file": str(md / "registry-T1.md")},
-        {"lane_id": "m1-testing", "work_item": "m1#testing", "role": "testing", "state": "closed",
-         "output_mode": "checks", "_file": None},
-    ])
+    ]
+    if role == "review":
+        lanes.append({"lane_id": "m1-testing", "work_item": "m1#testing", "role": "testing", "state": "closed",
+                      "output_mode": "checks", "delivery": str(testing_report), "_file": None})
+    driver.persist_lanes(md, lanes)
     map_registry.write_text(map_registry.read_text() + "\n## Coordinator Recovery\n" +
                             GOOD_MAP.split("## Coordinator Recovery\n", 1)[1])
     trace = root / "dispatch-result.json"
     proxy = root / "trace-dispatch.py"
-    proxy.write_text(f"""import subprocess, sys
+    proxy.write_text(f"""import http.client, io, json, sys
 from pathlib import Path
-result = subprocess.run([sys.executable, {str(HERE / 'dispatch.py')!r}, *sys.argv[1:]], capture_output=True, text=True)
-Path({str(trace)!r}).write_text(result.stdout)
-sys.stdout.write(result.stdout)
-sys.stderr.write(result.stderr)
-raise SystemExit(result.returncode)
+from contextlib import redirect_stdout
+sys.path.insert(0, {str(HERE)!r})
+import dispatch
+import native_review_preflight
+mc = dispatch.load_model_config()
+dispatch.load_model_config = lambda: mc
+mc.collect_harnesses = lambda *args: {{"pi": {{"binary": True, "route": "gateway", "models": [
+    {{"native_id": "provider/model", "gateway_id": "provider/model", "efforts": ["high", "low"]}}]}}}}
+class Gateway:
+    def __init__(self, host, port, **kwargs):
+        assert (host, port) == ("127.0.0.1", 3425), (host, port)
+    def request(self, method, path):
+        assert (method, path) == ("GET", "/v1/models"), (method, path)
+    def getresponse(self):
+        response = io.BytesIO(json.dumps({{"data": [{{"id": "provider/model", "supported_reasoning_levels": [
+            {{"effort": "high"}}, {{"effort": "low"}}]}}]}}).encode())
+        response.status = 200
+        return response
+    def close(self):
+        pass
+http.client.HTTPConnection = Gateway
+native_review_preflight.preflight_review_candidates = lambda pools, request_id: {{"capabilities": {{
+    axis: [{{"identity": item, "status": "runnable", "evidence_id": request_id}} for item in pool]
+    for axis, pool in pools.items()}}}}
+with Path({str(trace)!r}).open("w") as output, redirect_stdout(output):
+    rc = dispatch.main()
+sys.stdout.write(Path({str(trace)!r}).read_text())
+raise SystemExit(rc)
 """)
     env = {**os.environ, "HOME": str(root), "AGENTS_HOME": str(root / ".agents"), "TMPDIR": str(root),
+           "PI_HOME": str(root / ".pi"), "CODEX_HOME": str(root / ".codex"), "CLAUDE_HOME": str(root / ".claude"),
            "PATH": f"{root}:{os.environ['PATH']}", "DP_DISPATCH": str(proxy), "DP_LANE_WATCH": str(root / "watch"),
            "HERDR_ENV": "1", "HERDR_WORKSPACE_ID": "w1", "HERDR_TAB_ID": "w1:t1", "HERDR_PANE_ID": "w1:p1"}
     out = subprocess.run([sys.executable, str(RUN), "run", md.name], cwd=root, capture_output=True, text=True, env=env)
     result = json.loads(out.stdout)
     dispatched = json.loads(trace.read_text()) if trace.exists() else {}
     assert (out.returncode, result["action"], dispatched.get("state")) == (0, "wait", "running"), (
-        f"DD-695 review: Driver exit={out.returncode}, action={result['id']}; dispatch={dispatched}")
-    row, _ = lane_registry.read(md / "registry-m1-review.md", "m1-review")
-    assert row["state"] == "running" and Path(row["worktree"]) == integ.resolve() / "review-worktrees" / "m1-review", row
-    assert [item["lane_id"] for item in row["review_plan"]["implementations"]] == ["T1"], row
-    assert row["review_plan"]["round_context"]["head"] == head, row
+        f"DD-705 {role}: Driver exit={out.returncode}, action={result['id']}; dispatch={dispatched}")
+    lane = f"m1-{role}"
+    row, _ = lane_registry.read(md / f"registry-{lane}.md", lane)
+    assert row["state"] == "running" and Path(row["worktree"]) == integ.resolve() / "whole-change-worktrees" / lane, row
     calls = [json.loads(line) for line in (root / "calls.jsonl").read_text().splitlines()]
     assert sum(call[:2] == ["agent", "start"] for call in calls) == 1, calls
-    print("DD-695 review: Driver exit=0, action=wait, dispatch=running, Herdr agent start=1")
+    packet = md / "packets" / f"{lane}.md"
+    assert [c[3] for c in calls if c[:2] == ["agent", "prompt"]] == [f"完整读取 {packet} 并严格按其中全部指令执行。"]
+    task = packet.read_text()
+    expected = [f"Owner：{owner_name}; {owner.resolve()};", f"{fixed}..{head}", "只读", "验收：",
+                "T1", "python3 check.py --ticket", "Testing Decisions", "python3 check.py --all",
+                "S2：在真机上人工签核窗口截图", "真机/人工项逐项记 Unknown", "不计为自动检查失败", str(spec)]
+    if role == "review":
+        assert [item["lane_id"] for item in row["review_plan"]["implementations"]] == ["T1"], row
+        context = row["review_plan"]["round_context"]
+        assert (context["base"], context["head"]) == (fixed, head), row
+        request_id = row["review_plan"]["request_id"]
+        probe_path = md / "evidence" / f"probe-{request_id}.json"
+        probe = json.loads(probe_path.read_text())
+        assert probe["request_id"] == request_id and probe["sources"]["pi"]["status"] == "ok", probe
+        assert row["review_plan"]["axes"]["spec"]["probe_evidence_id"] == request_id, row
+        expected.extend([str(testing_report), str(probe_path), "Standards", "Spec", "review_execution.py"])
+    missing = [item for item in expected if item not in task]
+    assert not missing and not any(f"{key}：Unknown" in task for key in ("范围", "验收", "输入")), (
+        f"DD-705 {role}: packet 缺 {missing}\n{task}")
+    print(f"DD-705 {role}: 首条提示带完整任务包，Herdr agent start=1")
 
 
 def main():
     with tempfile.TemporaryDirectory() as tmp:
-        root = Path(tmp)
+        root = Path(tmp).resolve()
         integ = root / "integ"
         integ.mkdir()
         git(integ, "init", "-q", "-b", "map")
@@ -207,7 +266,10 @@ def main():
         assert out.returncode == 0 and json.loads(out.stdout)["action"] == "wait", (out.returncode, out.stdout, out.stderr)
         msent = json.loads((md2 / "registry-T1-merger.md.args").read_text())
         assert "--merges" in msent and msent[msent.index("--merges") + 1] == "T1", msent
-        check_review_dispatch(root, integ, base)
+        git(integ, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "integrated")
+        whole_change = {**base, "contracts": {"T1": {**contract, "check": ["python3", "check.py", "--ticket"]}}}
+        for role in (sys.argv[1:] or ("testing", "review")):
+            check_whole_change_dispatch(root, integ, whole_change, role)
         check_closeout(root)
     print("driver_run check: pass")
 
