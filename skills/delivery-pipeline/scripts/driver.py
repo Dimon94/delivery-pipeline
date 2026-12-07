@@ -56,6 +56,8 @@ HALT_CLASSES = {
     "review_blocking": "评审意见阻塞",
 }
 # 程序在 core 内直接执行的 Action；壳可追加（Herdr: dispatch）。
+SHOW_ME_MERGE_REVIEW = "show-me-merge-review.html"
+UI_TASKS = frozenset({"design", "frontend"})
 CORE_PROGRAM = frozenset({"fan_in", "closeout", "consume", "render_review", "freeze_plan", "scenario"})
 # 不唤醒 LLM 的结果。
 QUIET = frozenset({"wait"})
@@ -536,7 +538,10 @@ def decide(state) -> dict:
                         merge_brief_evidence(state), state.get("integration_head")])
         if review.get("sha") != sha:
             return act("render_review", f"render:merge:{sha}", kind="merge")
-        return act("ask_human", f"review:merge:{sha}", kind="merge-review", html=review.get("html"),
+        html = review.get("html")
+        return act("ask_human", f"review:merge:{sha}", kind="merge-review", html=html,
+                   present=str(Path(html).with_name(SHOW_ME_MERGE_REVIEW)) if html else None,
+                   design_compare=touches_ui(d["plan"]),
                    reply="回复\"通过\"授权 push、建 PR、等 CI 并按分支合同合入收尾")
     remote = d.get("remote") or {}
     for step in REMOTE_STEPS:
@@ -882,6 +887,23 @@ def persist_lanes(map_dir: Path, updates: list[dict]) -> None:
             lane_registry.persist(path, rows)
 
 
+def touches_ui(plan) -> bool:
+    return any(t.get("task") in UI_TASKS for t in plan.get("tickets", []))
+
+
+def require_show_me(html, design_compare=False) -> None:
+    """Merge Review 通过前，变更图兄弟页必须存在且不旧于 Driver 事实基线页。"""
+    page = Path(html).with_name(SHOW_ME_MERGE_REVIEW) if html else None
+    if page is None or not page.exists() or page.stat().st_mtime < Path(html).stat().st_mtime:
+        raise ValueError(f"Merge Review 缺变更图兄弟页 {page or SHOW_ME_MERGE_REVIEW}：先按 "
+                         "delivery-pipeline/references/review-presentation.md 生成并呈现它，再记“通过”")
+    text = page.read_text(errors="replace")
+    if design_compare and not ("data-design-compare" in text and 'data-side="design"' in text
+                               and 'data-side="actual"' in text):
+        raise ValueError(f"本次涉及 UI，{page} 缺设计与实际对比：按 review-presentation.md §设计对照 "
+                         "补 data-design-compare 区块（design 与 actual 两侧），再记“通过”")
+
+
 def record(map_dir: Path, ident: str, receipt, action: dict | None = None) -> dict:
     """交回回执：id 必须等于当前 decide 输出；已记录的 id 幂等返回。
 
@@ -909,6 +931,8 @@ def record(map_dir: Path, ident: str, receipt, action: dict | None = None) -> di
             new.setdefault("receipts", {})[render_action["id"]] = updated
             write_json(map_dir / DRIVER_FILE, new)
             raise ValueError(f"蜂巢执行预检已变化，请重新查看 {updated['html']}")
+    if action['args'].get('kind') == 'merge-review' and isinstance(receipt, dict) and str(receipt.get('reply')).strip() == '通过':
+        require_show_me(action['args'].get('html'), action['args'].get('design_compare'))
     new, updates = apply(state, action, receipt)
     persist_lanes(map_dir, updates)
     if new is not None:
@@ -1339,10 +1363,64 @@ def self_test() -> int:
     failures += _merger_redispatch_self_test()
     failures += _planning_self_test()
     failures += _review_html_self_test()
+    failures += _merge_review_show_me_self_test()
     for f in failures:
         print("FAIL", f)
     print("driver self-test:", "fail" if failures else "pass", f"({len(_cases())} cases)")
     return 1 if failures else 0
+
+
+
+def _merge_review_show_me_self_test() -> list[str]:
+    """Merge Review 通过前必须已生成比事实基线新的 show-me 变更图兄弟页（coyava #110 无兄弟页即被放行）。"""
+    failures = []
+    with tempfile.TemporaryDirectory() as tmp:
+        md = Path(tmp)
+        write_json(md / DRIVER_FILE, _granted())
+        base = md / "merge-review.html"
+        base.write_text("baseline")
+        action = act("ask_human", "review:merge:x", kind="merge-review", html=str(base))
+        try:
+            record(md, action["id"], {"reply": "通过"}, action)
+            failures.append("缺 show-me-merge-review.html 时 Merge Review 通过应被拒绝")
+        except ValueError:
+            pass
+        page = md / SHOW_ME_MERGE_REVIEW
+        page.write_text("change graph")
+        os.utime(page, (base.stat().st_mtime - 60,) * 2)
+        try:
+            record(md, action["id"], {"reply": "通过"}, action)
+            failures.append("兄弟页旧于事实基线时 Merge Review 通过应被拒绝")
+        except ValueError:
+            pass
+        os.utime(page, (base.stat().st_mtime + 60,) * 2)
+        record(md, action["id"], {"reply": "通过"}, action)
+        if not load(md)["driver"]["reviews"]["merge"].get("approved"):
+            failures.append("兄弟页就绪时 Merge Review 通过应写 approved")
+    with tempfile.TemporaryDirectory() as tmp:
+        md = Path(tmp)
+        write_json(md / DRIVER_FILE, _granted())
+        base = md / "merge-review.html"
+        base.write_text("baseline")
+        page = md / SHOW_ME_MERGE_REVIEW
+        page.write_text("change graph")
+        os.utime(page, (base.stat().st_mtime + 60,) * 2)
+        action = act("ask_human", "review:merge:ui", kind="merge-review", html=str(base), design_compare=True)
+        try:
+            record(md, action["id"], {"reply": "通过"}, action)
+            failures.append("涉及 UI 而兄弟页缺设计与实际对比时 Merge Review 通过应被拒绝")
+        except ValueError:
+            pass
+        page.write_text('<section data-design-compare><figure data-side="design">v5</figure>'
+                        '<figure data-side="actual">app</figure></section>')
+        os.utime(page, (base.stat().st_mtime + 60,) * 2)
+        record(md, action["id"], {"reply": "通过"}, action)
+        if not load(md)["driver"]["reviews"]["merge"].get("approved"):
+            failures.append("设计与实际对比就绪时 Merge Review 通过应写 approved")
+    if (touches_ui({"tickets": [{"task": "backend"}, {"task": "frontend"}]}) is not True
+            or touches_ui({"tickets": [{"task": "backend"}]}) is not False):
+        failures.append("design/frontend 票才算涉及 UI")
+    return failures
 
 
 def _merger_redispatch_self_test() -> list[str]:

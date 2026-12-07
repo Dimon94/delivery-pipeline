@@ -8,7 +8,7 @@
 
 ## Merge Review：画变更图
 
-每次 Merge Review 都在 `args.html` 同目录生成兄弟页 `show-me-merge-review.html` 并呈现它；同名旧页直接覆盖。兄弟页保留 `args.html` 的全部事实结论（验收证据、风险、偏差、计划对照、回复指令），数字照抄，缺失写 `Unknown`。
+每次 Merge Review 都生成兄弟页 `args.present`（即 `args.html` 同目录的 `show-me-merge-review.html`）并呈现它；同名旧页直接覆盖。该页缺失或旧于 `args.html` 时，Driver 拒收“通过”回执。兄弟页保留 `args.html` 的全部事实结论（验收证据、风险、偏差、计划对照、回复指令），数字照抄，缺失写 `Unknown`。
 
 动手前先读 diff 和各票验收：基线取 `driver.json` 首票合同的 `base`，HEAD 取 `args.html` 上的集成 HEAD；两者对不上时以 `args.html` 为准，并在页头注明。然后回答一句话：**用户或调用方从此看到的哪个行为变了**。这句话是页面主标题；每张变更图另起小标题，说它画的是哪一面。
 
@@ -50,12 +50,29 @@ Pele 已知限制：
 - 审查结论是 FIX 但修复已按 ADR 关闭时，徽标照写 FIX，下方逐条列出关闭依据（修复提交、红绿证据）。
 - UI 改动放真实对比截图，用 base64 内嵌；缺 Before 截图就只放 After，注明 Before `Unknown`。
 
-### 3. Merge Danger：合入危险
+### 3. 设计对照：设计与实际（`args.design_compare` 为 true 时必做）
+
+计划里有 `design` 或 `frontend` 票时，Driver 在 `ask_human` 带 `design_compare: true`。兄弟页在 Evidence 之后加一节“设计对照”，把链路上游的设计稿与实际 UI 并排给人看。
+
+设计侧按下列顺序取，用第一个拿得到的：
+
+1. Spec 的 `Preview: v<N> sha256:<hex>` 锁定版：`~/.cache/dverity/spec-preview/<repo>/<Spec 标识>/plan-v<N>.json`，用 smyw `serve.mjs` 打开锁定版，逐个改动项截图。
+2. Spec 或票面链接的 Figma 帧、设计图、原型图、预览图：导出对应帧或下载原图。
+3. discovery 原型或 smyw 对比页的截图。
+
+实际侧：在集成 HEAD 上运行应用，取与设计侧相同的视口、主题和状态截图。
+
+- 每个界面状态或改动项一行：左设计、右实际，同尺寸并排，窄屏上下叠放。图题写改动项 id 或状态名，以及取图来源（锁定版 v<N>、Figma 帧名等）。
+- 每行标一个结论：`match`、`deviation`、`missing` 或 `extra`，口径与 code-review Spec 轴一致。偏差处在实际图上加编号角标，同号条目进 Merge Danger。
+- 截图用 base64 内嵌。设计侧找不到时，设计格写 `Unknown` 和已查过的来源；应用跑不起来时，实际格写 `Unknown`，并把它记成验证缺口。
+- 机器标记：整节包在 `<section data-design-compare>` 里，设计格用 `<figure data-side="design">`，实际格用 `<figure data-side="actual">`。缺这三个标记时，Driver 拒收“通过”。
+
+### 4. Merge Danger：合入危险
 
 - **Door**：`two-way`（低成本回滚）或 `one-way`（破坏性迁移、持久 schema、外部合同、难逆操作），附一句理由。
 - **Blast Radius**：画一张影响面图——改动模块居中，受影响的调用方、钩子、发布链、数据面围在外圈，边上写影响方式。剩余 `verification_gaps`、非阻断 P2/P3 和自动处理过的偏差列在图下，编号与变更图角标一致。
 
-### 4. Plan vs Delivery：计划对照
+### 5. Plan vs Delivery：计划对照
 
 保留 `args.html` 的波次图、逐票实际交付、测试策略和最终授权口令。逐票计划验收可以压缩成每票一两句，原文折进该票的 `<details>`。
 
@@ -64,6 +81,7 @@ Pele 已知限制：
 - Summary 至少一张变更图，标题是那句“哪个行为变了”。
 - 读者只看图，能说出改了哪个行为、新增和删除了什么。
 - 每条系统风险和缺口在变更图上有角标，每条流程风险在波次图上有角标，在 Merge Danger 有同号条目。
+- `args.design_compare` 为 true 时，每个改动的界面状态都有一行设计与实际对比，偏差有角标。
 - 页面无裸 JSON、无裸证据路径，`args.html` 的事实结论一条不少。
 
 ## Plan Review（旧 map）
