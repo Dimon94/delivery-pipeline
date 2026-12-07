@@ -208,10 +208,12 @@ def cmd_lane(a) -> int:
         return report(ident, f"独立票模式 release_stage={stage}，deployed 前只释放 transport")
     if state not in CLEANABLE and not (state == "terminal" and stage == "deployed"):
         return report(ident, f"state={state} 不可 cleanup")
-    if row.get("output_mode") == "integration":
-        return report(ident, None, ["merger lane 共用 Map Integration Worktree，由 map closeout 删除"])
     peers = latest_rows(path.parent)
     peers[ident] = row
+    verified_fix = row.get("integrated_commit") and any(
+        review.get("fix_lane") == ident for review in peers.values() if review.get("role") == "review")
+    if row.get("output_mode") == "integration" and not verified_fix:
+        return report(ident, None, ["merger lane 共用 Map Integration Worktree，由 map closeout 删除"])
     m = map_row(peers) or {}
     repo = resolve_repo(a.repo, row.get("worktree"), row.get("integration_worktree_path"),
                         m.get("integration_worktree_path"), m.get("worktree"))

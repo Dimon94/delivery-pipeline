@@ -2,7 +2,8 @@
 """Herdr 壳的 Driver run 循环（ADR-0026 决策 1、4）。
 
 在 core `driver.run` 上追加 Herdr 执行器。dispatch：建 Execution Worktree、按派发模板渲染
-packet、调 `dispatch.py`。整体评审由派发入口采集本次请求的能力证据。closeout：core 收口成功后关闭本 lane 的 pane。
+packet、调 `dispatch.py`。整体评审由派发入口采集本次请求的能力证据，FIX 由 judge 执行器派给修复 lane。
+closeout：core 收口成功后关闭本 lane 的 pane。
 缺派发配置或执行失败时交回 coordinator。
 
 命令：
@@ -46,7 +47,7 @@ def resolve_owner(name: str) -> dict | None:
     return None
 
 
-def whole_change_packet(map_dir, state, owner, fixed, head, lane, review):
+def map_testing_inputs(map_dir, state):
     d = state["driver"]
     plan = d["plan"]
     spec_refs = [str(ref) for ref in (d.get("gates", {}).get("spec"), plan.get("spec")) if ref]
@@ -79,8 +80,14 @@ def whole_change_packet(map_dir, state, owner, fixed, head, lane, review):
     acceptance = [f"沿用已确认测试策略 {strategy.get('level', 'Unknown')}，在本轮 HEAD 核对逐票门禁及 Spec Testing Decisions。",
                   *checks, "记录自动检查的命令、结果和场景映射，结束时工作树须干净。",
                   "真机/人工项逐项记 Unknown 并说明待核证据，不计为自动检查失败。"]
+    return sources, acceptance, ["", "## Spec Testing Decisions", "", decisions] if decisions else []
+
+
+def whole_change_packet(map_dir, state, owner, fixed, head, lane, review):
+    sources, acceptance, spec_section = map_testing_inputs(map_dir, state)
     if review:
-        testing = max((row for row in state["lanes"].values() if driver.is_whole_change_testing(row, d["map"])),
+        map_id = state["driver"]["map"]
+        testing = max((row for row in state["lanes"].values() if driver.is_whole_change_testing(row, map_id)),
                       key=lambda row: row["lane_id"])
         sources.extend(["仓库 AGENTS.md 及其规范引用", f"整体测试证据 {testing.get('delivery') or 'Unknown'}"])
         acceptance.extend(["对照本轮 HEAD 复用可核验的检查结果，补跑缺失的自动检查。",
@@ -89,7 +96,7 @@ def whole_change_packet(map_dir, state, owner, fixed, head, lane, review):
     acceptance.append(f"保存结果到 {report}，按 Worker 合同输出终态行。")
     fields = {"owner": owner, "scope": f"Map 整体变更 {fixed}..{head}；在只读范围内执行检查。",
               "acceptance": "\n".join(acceptance), "inputs": "；".join(sources)}
-    return fields, ["", "## Spec Testing Decisions", "", decisions] if decisions else []
+    return fields, spec_section
 
 
 def exec_dispatch(map_dir: Path, state, action):
@@ -99,7 +106,8 @@ def exec_dispatch(map_dir: Path, state, action):
     mrow = driver.map_row(state["lanes"]) or {}
     integration = mrow.get("integration_worktree_path")
     a = dict(action["args"])
-    title = (ROLE_LABELS.get(a["task"])
+    repair = a.get("review_fix")
+    title = (("审查修复" if repair else ROLE_LABELS.get(a["task"]))
              or ("测试" if str(a.get("work_item") or "").endswith("#testing") else None)
              or (herdr_cfg.get("labels") or {}).get(a["work_item"]))
     review = a["task"] == "review"
@@ -108,7 +116,9 @@ def exec_dispatch(map_dir: Path, state, action):
         return None  # 缺配置或中文短名：交回 coordinator 按壳合同派发
     lane = a["lane_id"]
     base = driver.run_git(integration, "rev-parse", "HEAD").stdout.strip()
-    spec_section = []
+    if repair and base != a["base"]:
+        return None  # FIX 只授权修已审 HEAD 上的 findings
+    spec_section = a.get("spec_section", [])
     if review or testing:
         owner = resolve_owner("code-review" if review else "bdd")
         fixed = mrow.get("base_commit")
@@ -125,13 +135,15 @@ def exec_dispatch(map_dir: Path, state, action):
         added = driver.run_git(integration, "worktree", "add", "-b", branch, str(worktree), base)
         if added.returncode != 0:
             return None
-    elif (review or testing) and driver.run_git(str(worktree), "rev-parse", "HEAD").stdout.strip() != base:
+    elif (review or testing or repair) and driver.run_git(str(worktree), "rev-parse", "HEAD").stdout.strip() != base:
         return None
     registry = map_dir / f"registry-{lane}.md"
     a.update(worktree=str(worktree), branch=branch, base=base, registry=str(registry))
     packet = map_dir / "packets" / f"{lane}.md"
     packet.parent.mkdir(parents=True, exist_ok=True)
     worker_contract = [f"Worker 合同：{PACKET}，读取 Worker 执行节"]
+    if repair:
+        worker_contract.append(f"修复合同：{PACKET}，读取整体评审修复节")
     if review:
         ledger = map_dir / "review-budget" / f"{lane}.json"
         request_id = f"{lane}-{uuid4().hex}"
@@ -174,6 +186,64 @@ def exec_dispatch(map_dir: Path, state, action):
     return {"lane": {"lane_id": lane, "work_item": a["work_item"]}, "persisted": True}
 
 
+def exec_judge(map_dir: Path, state, action):
+    """FIX 的结论已经冻结，本 Action 只需派发已确定的修复。"""
+    if action["args"].get("kind") != "review-fix":
+        return None
+    review = state["lanes"][action["args"]["lane_id"]]
+    review_id = review["lane_id"]
+    round_no = int(review.get("round") or 1)
+    lane = f"{review_id}-fix-{round_no}"
+    work_item = f"{state['driver']['map']}#review-fix-{round_no}"
+    report = map_dir / "evidence" / f"{lane}-checks.md"
+    receipt = {"lane_id": lane, "checks_path": str(report)}
+    if prior := state["lanes"].get(lane):
+        if (prior.get("work_item") == work_item and prior.get("output_mode") == "integration"
+                and prior.get("state") in driver.closeout.DONE):
+            result = review_fix_result(state, prior, report)
+            if result["state"] == "consumed":
+                return receipt  # 恢复已完成的原启动，避免再次发 pane
+        return None
+    owner = resolve_owner("implement")
+    verdict = review.get("verdict_path")
+    current = state.get("integration_head")
+    reviewed = (review.get("review_plan") or {}).get("round_context", {}).get("head") or review.get("base_commit")
+    if not (owner and verdict and Path(verdict).is_file() and current and reviewed == current):
+        return None
+
+    sources, acceptance, spec_section = map_testing_inputs(map_dir, state)
+    sources.insert(0, f"整体评审 FIX 报告 {verdict}")
+    ledger = map_dir / "review-budget" / f"{review_id}.json"
+    if ledger.is_file():
+        sources.insert(1, f"原 Review Budget {ledger}")
+    integration = driver.map_row(state["lanes"])
+    acceptance = ["逐项记录归因与 P0/P1 的可跑反例，先红后绿，复用本轮确认的判据。",
+                  "在修复候选上跑项目完整测试和 canonical CI 检查。", *acceptance,
+                  f"把逐项红绿证据、命令与退出码、最终集成 SHA 写到 {report}。"]
+    sources.extend([f"Map 集成树 {integration['integration_worktree_path']}", f"集成分支 {integration['integration_branch']}"])
+    dispatch = driver.act("dispatch", action["id"], task="backend", output_mode="integration", lane_id=lane,
+                          work_item=work_item, review_fix=review_id, base=current, owner=owner, spec_section=spec_section,
+                          scope=f"以已审 HEAD {current} 为基线，只修复原整体评审的 P0/P1 与同类位置。",
+                          acceptance="\n".join(acceptance), inputs="；".join(sources))
+    return receipt if exec_dispatch(map_dir, state, dispatch) else None
+
+
+def review_fix_result(state, row, report: Path):
+    head = state.get("integration_head")
+    if head and head == row.get("head_commit") and head != row.get("base_commit") and report.is_file():
+        return {"state": "consumed", "integrated_commit": head, "evidence": str(report)}
+    return {"state": "blocked", "blocked_reason": f"REVIEW_EXHAUSTED：修复未读回新集成 HEAD 或缺少检查证据 {report}"}
+
+
+def exec_consume(map_dir: Path, state, action):
+    row = state["lanes"][action["args"]["lane_id"]]
+    if row.get("output_mode") == "integration":
+        for key, receipt in state["driver"].get("receipts", {}).items():
+            if key.startswith("judge:review_fix:") and receipt.get("lane_id") == row["lane_id"] and receipt.get("checks_path"):
+                return review_fix_result(state, row, Path(receipt["checks_path"]))
+    return driver.exec_consume(map_dir, state, action)
+
+
 # ---------- closeout：core 删树删分支，壳释放本 lane pane ----------
 # 合同：lane 收口后它的 pane 由本执行器关闭，不靠 merger 或 coordinator 自觉。
 # 只关 registry `herdr.pane_id`；pane 上跑的不是 `herdr.agent_name` 时不关，回 close_pending。
@@ -212,7 +282,7 @@ def exec_closeout(map_dir: Path, state, action):
     return {"result": "close_pending", "reason": reason} if reason else receipt
 
 
-EXECUTORS = {"dispatch": exec_dispatch, "closeout": exec_closeout}
+EXECUTORS = {"dispatch": exec_dispatch, "judge": exec_judge, "consume": exec_consume, "closeout": exec_closeout}
 
 
 def main(argv: list[str]) -> int:

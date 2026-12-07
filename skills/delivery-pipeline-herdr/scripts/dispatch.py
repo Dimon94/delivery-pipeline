@@ -495,7 +495,8 @@ def main() -> int:
                 config_task = next(iter(work), args.task)
             plan = mc.resolve_plan(document, config_task,
                                    ticket_mode=args.ticket_mode, map_mode=args.map_mode,
-                                   evidence=evidence, output_mode=args.output_mode)
+                                   evidence=evidence.get("capabilities", evidence) if isinstance(evidence, dict) else evidence,
+                                   output_mode=args.output_mode)
         frozen = mc.freeze_overlay(plan)
         if plan["agent"] not in RUNTIME:
             raise DispatchError(f"Herdr transport does not support agent: {plan['agent']}")

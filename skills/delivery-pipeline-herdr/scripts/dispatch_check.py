@@ -60,6 +60,8 @@ elif args[:2] == ["agent", "prompt"] and "accept_on" in state:
     save(); out({})
 elif args[:2] == ["agent", "get"]:
     out({"agent": {"name": args[2], "pane_id": "w1:p2", "agent": "codex", "agent_status": "idle"}})
+elif args[:2] == ["agent", "list"]:
+    out({"agents": []})
 elif args[:2] == ["agent", "start"] and state.get("native_blocked"):
     print('{"error":{"code":"agent_not_ready"}}', file=sys.stderr)
     raise SystemExit(1)

@@ -28,9 +28,17 @@ commit 加载 gate-state-machine 的实施前置检查；Review 和设备分支�
 
 ## Integration lane（merger）
 
-output_mode `integration` 时，输入只列待收口 lane_id。worker 在 Map Integration Worktree 按
+merger lane 的输入只列待收口 lane_id。worker 在 Map Integration Worktree 按
 `../../delivery-pipeline/references/frontier-lanes.md` §Terminal Fan-in 第 2 步逐条收口，
 再输出 `LANE_DONE <lane_id> <integration HEAD>`。
+
+## 整体评审修复
+
+按原 FIX 报告与 Spec 在独立 Execution Worktree 修复并提交。反例、完整测试和项目 CI 检查通过后，
+确认集成树干净且 HEAD 仍等于已审 SHA，再把修复提交 fast-forward 到指定 Map Integration Worktree。
+读回集成 HEAD 并保存证据，输出 `LANE_DONE <lane_id> <integration HEAD>`。若无法关闭阻断项，或集成树
+现场不符，保存诊断证据并输出 `LANE_DONE <lane_id> BLOCKED REVIEW_EXHAUSTED <原因与证据路径>`。
+遵守原 Review Budget，本 lane 负责修复与复验。
 
 ## 设备与构建分支
 
