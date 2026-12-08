@@ -255,8 +255,10 @@ def case_review_repair_wakes(root: Path, answer='pass'):
     assert core('signal', str(root), f'LANE_DONE lane {commit}') == {'signal': 'ignored'}
     if answer == 'pass':
         assert review['state'] == 'closed' and review['verdict'] == 'PASS', review
-        assert after['args']['kind'] == 'merge-review', after
-        print(f"DD-697 review: lane={review['state']}, verdict={review['verdict']}, next={after['args']['kind']}")
+        assert after['action'] == 'render_present', after
+        assert after['args']['html'].endswith('show-me-merge-review.html'), after
+        assert after['args']['baseline'].endswith('merge-review.html'), after
+        print(f"DD-697 review: lane={review['state']}, verdict={review['verdict']}, next={after['action']}")
     else:
         assert review['state'] == 'blocked' and after['id'] == 'judge:diagnose:review:2', (review, after)
         print(f"DD-697 review: lane={review['state']}, next={after['id']}")

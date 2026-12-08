@@ -317,6 +317,16 @@ def _review_link(path: Path, review: dict | None) -> str | None:
     return str(path / html)
 
 
+def _merge_review_link(path: Path, review: dict | None) -> str | None:
+    html = _text((review or {}).get("html"))
+    if not html:
+        return None
+    if html.startswith(("http://", "https://", "file://")):
+        return html
+    baseline = html if Path(html).is_absolute() else str(path / html)
+    return driver.fresh_show_me(baseline)
+
+
 def _tracker_issue(ref: str | None) -> str | None:
     if not ref:
         return None
@@ -378,7 +388,7 @@ def _mmf(path: Path, name: str, d: dict | None, lanes: dict[str, dict],
     return {"map": name, "title": _text(plan.get("mmf")) or _text(plan.get("title")) or "Unknown",
             "stage": stage, "halt": _halt(data.get("halt")), "updated_at": updated or None,
             "links": {"plan_review": _review_link(path, reviews.get("plan")),
-                      "merge_review": _review_link(path, reviews.get("merge")), "linear": linear},
+                      "merge_review": _merge_review_link(path, reviews.get("merge")), "linear": linear},
             "direct_lanes": direct, "executing": False, "tickets": tickets}
 
 

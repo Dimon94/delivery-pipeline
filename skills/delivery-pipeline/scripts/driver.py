@@ -539,8 +539,8 @@ def decide(state) -> dict:
         if review.get("sha") != sha:
             return act("render_review", f"render:merge:{sha}", kind="merge")
         html = review.get("html")
-        return act("ask_human", f"review:merge:{sha}", kind="merge-review", html=html,
-                   present=str(Path(html).with_name(SHOW_ME_MERGE_REVIEW)) if html else None,
+        page = str(Path(html).with_name(SHOW_ME_MERGE_REVIEW)) if html else None
+        return act("ask_human", f"review:merge:{sha}", kind="merge-review", html=page, baseline=html,
                    design_compare=touches_ui(d["plan"]),
                    reply="回复\"通过\"授权 push、建 PR、等 CI 并按分支合同合入收尾")
     remote = d.get("remote") or {}
@@ -891,17 +891,68 @@ def touches_ui(plan) -> bool:
     return any(t.get("task") in UI_TASKS for t in plan.get("tickets", []))
 
 
-def require_show_me(html, design_compare=False) -> None:
-    """Merge Review 通过前，变更图兄弟页必须存在且不旧于 Driver 事实基线页。"""
-    page = Path(html).with_name(SHOW_ME_MERGE_REVIEW) if html else None
-    if page is None or not page.exists() or page.stat().st_mtime < Path(html).stat().st_mtime:
-        raise ValueError(f"Merge Review 缺变更图兄弟页 {page or SHOW_ME_MERGE_REVIEW}：先按 "
-                         "delivery-pipeline/references/review-presentation.md 生成并呈现它，再记“通过”")
-    text = page.read_text(errors="replace")
+def fresh_show_me(baseline: str | None) -> str | None:
+    """事实基线旁的审核页不旧于基线时，返回该页路径。否则返回 None。"""
+    if not baseline:
+        return None
+    base = Path(baseline)
+    page = base.with_name(SHOW_ME_MERGE_REVIEW)
+    try:
+        fresh = base.is_file() and page.is_file() and page.stat().st_mtime >= base.stat().st_mtime
+    except OSError:
+        return None
+    return str(page) if fresh else None
+
+
+def hold_stale_merge_review(action: dict) -> dict:
+    """审核页缺失或更旧时，不把 ask_human 交出去。"""
+    args = action.get("args") or {}
+    if action.get("action") != "ask_human" or args.get("kind") != "merge-review":
+        return action
+    baseline = args.get("baseline") or args.get("html")
+    if not baseline or fresh_show_me(baseline):
+        return action
+    sha = action["id"].rsplit(":", 1)[-1]
+    return act("render_present", f"present:merge:{sha}", baseline=baseline,
+               html=str(Path(baseline).with_name(SHOW_ME_MERGE_REVIEW)),
+               design_compare=bool(args.get("design_compare")))
+
+
+def require_show_me(baseline, design_compare=False) -> None:
+    """Merge Review 通过前，审核页必须存在且不旧于事实基线。"""
+    page = fresh_show_me(baseline)
+    if page is None:
+        expected = Path(baseline).with_name(SHOW_ME_MERGE_REVIEW) if baseline else SHOW_ME_MERGE_REVIEW
+        raise ValueError(f"Merge Review 缺最新审核页 {expected}：先按 "
+                         "delivery-pipeline/references/review-presentation.md 写成 show-me-merge-review.html，再记“通过”")
+    text = Path(page).read_text(errors="replace")
     if design_compare and not ("data-design-compare" in text and 'data-side="design"' in text
                                and 'data-side="actual"' in text):
         raise ValueError(f"本次涉及 UI，{page} 缺设计与实际对比：按 review-presentation.md §设计对照 "
                          "补 data-design-compare 区块（design 与 actual 两侧），再记“通过”")
+
+
+def settle_present(map_dir: Path, state, ident: str, receipt) -> dict | None:
+    """变更图页写好后才收下 render_present。此时 decide 已经转到 ask_human。"""
+    if not str(ident).startswith("present:merge:"):
+        return None
+    d = state.get("driver")
+    if not d:
+        raise ValueError("没有 driver")
+    current = hold_stale_merge_review(decide(state))
+    baseline = (current.get("args") or {}).get("baseline") or ((d.get("reviews") or {}).get("merge") or {}).get("html")
+    fresh = fresh_show_me(baseline)
+    receipts = d.get("receipts") or {}
+    if ident in receipts and fresh:
+        return {"recorded": ident, "duplicate": True}
+    if not fresh:
+        if ident in receipts:
+            write_json(map_dir / DRIVER_FILE, dict(d, receipts={k: v for k, v in receipts.items() if k != ident}))
+        where = Path(baseline).with_name(SHOW_ME_MERGE_REVIEW) if baseline else SHOW_ME_MERGE_REVIEW
+        raise ValueError(f"最新审核页还没写好，或旧于事实基线：{where}")
+    body = receipt if isinstance(receipt, dict) else {"written": True}
+    write_json(map_dir / DRIVER_FILE, dict(d, receipts={**receipts, ident: body}))
+    return {"recorded": ident, "duplicate": False}
 
 
 def record(map_dir: Path, ident: str, receipt, action: dict | None = None) -> dict:
@@ -910,6 +961,9 @@ def record(map_dir: Path, ident: str, receipt, action: dict | None = None) -> di
     run 内部执行器传入它执行的 action：执行器（如 Herdr dispatch.py）可能已改写 registry。"""
     state = load(map_dir)
     d = state["driver"]
+    settled = settle_present(map_dir, state, ident, receipt)
+    if settled is not None:
+        return settled
     if d is not None and ident in d.get("receipts", {}):
         return {"recorded": ident, "duplicate": True}
     internal = action is not None
@@ -932,7 +986,7 @@ def record(map_dir: Path, ident: str, receipt, action: dict | None = None) -> di
             write_json(map_dir / DRIVER_FILE, new)
             raise ValueError(f"蜂巢执行预检已变化，请重新查看 {updated['html']}")
     if action['args'].get('kind') == 'merge-review' and isinstance(receipt, dict) and str(receipt.get('reply')).strip() == '通过':
-        require_show_me(action['args'].get('html'), action['args'].get('design_compare'))
+        require_show_me(action['args'].get('baseline') or action['args'].get('html'), action['args'].get('design_compare'))
     new, updates = apply(state, action, receipt)
     persist_lanes(map_dir, updates)
     if new is not None:
@@ -1165,7 +1219,7 @@ def run(map_dir: Path, executors: dict | None = None, limit: int = 200) -> dict:
     table = {**CORE_EXECUTORS, **(executors or {})}
     for _ in range(limit):
         state = load(map_dir)
-        action = decide(state)
+        action = hold_stale_merge_review(decide(state))
         if action["action"] == "halt" and state["driver"] and state["driver"].get("halt") != action:
             new = dict(state["driver"], halt=action)  # 原因、证据坐标与可选项写入 map registry
             write_json(map_dir / DRIVER_FILE, new)
@@ -1364,11 +1418,55 @@ def self_test() -> int:
     failures += _planning_self_test()
     failures += _review_html_self_test()
     failures += _merge_review_show_me_self_test()
+    failures += _merge_review_open_self_test()
     for f in failures:
         print("FAIL", f)
     print("driver self-test:", "fail" if failures else "pass", f"({len(_cases())} cases)")
     return 1 if failures else 0
 
+
+
+def _merge_review_open_self_test() -> list[str]:
+    """run 交给人的审核页必须是最新的 show-me 页；事实基线不能当审核页。"""
+    failures = []
+    with tempfile.TemporaryDirectory() as tmp:
+        md = Path(tmp, "map")
+        md.mkdir()
+        persist_lanes(md, [dict(MAP, _file=None),
+                           *[_lane(i, "closed", _file=None) for i in ("T1", "T2", "T3", "T4")],
+                           _lane("t", "closed", role="testing", work_item="m1#testing", _file=None),
+                           _lane("r", "closed", role="review", work_item="m1#review", verdict="PASS", _file=None)])
+        write_json(md / DRIVER_FILE, _granted())
+        held = run(md)
+        page, baseline = str(md / SHOW_ME_MERGE_REVIEW), str(md / "merge-review.html")
+        if held["action"] != "render_present" or held["args"].get("html") != page or held["args"].get("baseline") != baseline:
+            failures.append(f"缺最新审核页时 run 仍把旧页交给人：{held}")
+        try:
+            record(md, held["id"], {})
+            failures.append("缺页时 record 应拒绝")
+        except ValueError:
+            pass
+        Path(page).write_text("old graph")
+        os.utime(page, (Path(baseline).stat().st_mtime - 60,) * 2)
+        older = run(md)
+        if older["action"] != "render_present" or older["args"].get("html") != page:
+            failures.append(f"审核页旧于事实基线时仍让人看旧页：{older}")
+        try:
+            record(md, held["id"], {})
+            failures.append("旧页时 record 应拒绝")
+        except ValueError:
+            pass
+        Path(page).write_text("change graph")
+        os.utime(page, (Path(baseline).stat().st_mtime + 5,) * 2)
+        accepted = record(md, held["id"], {})
+        if accepted.get("recorded") != held["id"] or accepted.get("duplicate"):
+            failures.append(f"写好最新页后 record 应收下：{accepted}")
+        opened = run(md)
+        if opened["action"] != "ask_human" or opened["args"].get("kind") != "merge-review" or opened["args"].get("html") != page:
+            failures.append(f"最新审核页就绪后 run 没有让人打开它：{opened}")
+        if opened.get("args", {}).get("baseline") != baseline:
+            failures.append(f"事实基线路径丢了：{opened}")
+    return failures
 
 
 def _merge_review_show_me_self_test() -> list[str]:

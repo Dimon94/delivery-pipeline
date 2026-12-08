@@ -4,13 +4,13 @@
 
 ## 事实基线
 
-`args.html` 是 Driver 确定性渲染的事实基线：波次、变更文件树、审查与检查证据、风险、自动偏差、逐票计划对照、测试策略和回复指令。它只知道**流程**，画不出**系统改了什么**。保留原件，不覆盖。
+Merge Review 的事实基线是 `args.baseline`（`merge-review.html`）。Plan Review 的事实基线仍是 `args.html`。内容是波次、变更文件树、审查与检查证据、风险、自动偏差、逐票计划对照、测试策略和回复指令。它只知道**流程**，画不出**系统改了什么**。保留原件，不覆盖，也不把它当审核页交给人。
 
 ## Merge Review：画变更图
 
-每次 Merge Review 都生成兄弟页 `args.present`（即 `args.html` 同目录的 `show-me-merge-review.html`）并呈现它；同名旧页直接覆盖。该页缺失或旧于 `args.html` 时，Driver 拒收“通过”回执。兄弟页保留 `args.html` 的全部事实结论（验收证据、风险、偏差、计划对照、回复指令），数字照抄，缺失写 `Unknown`。
+给人看的只有同目录的 `show-me-merge-review.html`。`ask_human` 的 `args.html` 就是这个路径。该页缺失或旧于 `args.baseline` 时，`run` 不交 `ask_human`，改交 `render_present`：把最新审核页写到 `args.html`，同名旧页直接覆盖，再 `record` 这个 id，然后重新 `run`。页没写好时 record 失败。写好之前不要打开 `args.baseline`。人回复「通过」时，页仍缺失或更旧，Driver 拒收。审核页保留 `args.baseline` 的全部事实结论（验收证据、风险、偏差、计划对照、回复指令），数字照抄，缺失写 `Unknown`。
 
-动手前先读 diff 和各票验收：基线取 `driver.json` 首票合同的 `base`，HEAD 取 `args.html` 上的集成 HEAD；两者对不上时以 `args.html` 为准，并在页头注明。然后回答一句话：**用户或调用方从此看到的哪个行为变了**。这句话是页面主标题；每张变更图另起小标题，说它画的是哪一面。
+动手前先读 diff 和各票验收：基线取 `driver.json` 首票合同的 `base`，HEAD 取 `args.baseline` 上的集成 HEAD；两者对不上时以 `args.baseline` 为准，并在页头注明。然后回答一句话：**用户或调用方从此看到的哪个行为变了**。这句话是页面主标题；每张变更图另起小标题，说它画的是哪一面。
 
 ### 1. Summary：变更图
 
@@ -52,7 +52,7 @@ Pele 已知限制：
 
 ### 3. 设计对照：设计与实际（`args.design_compare` 为 true 时必做）
 
-计划里有 `design` 或 `frontend` 票时，Driver 在 `ask_human` 带 `design_compare: true`。兄弟页在 Evidence 之后加一节“设计对照”，把链路上游的设计稿与实际 UI 并排给人看。
+计划里有 `design` 或 `frontend` 票时，Driver 在 `render_present` 和 `ask_human` 带 `design_compare: true`。审核页在 Evidence 之后加一节“设计对照”，把链路上游的设计稿与实际 UI 并排给人看。
 
 设计侧按下列顺序取，用第一个拿得到的：
 
@@ -74,7 +74,7 @@ Pele 已知限制：
 
 ### 5. Plan vs Delivery：计划对照
 
-保留 `args.html` 的波次图、逐票实际交付、测试策略和最终授权口令。逐票计划验收可以压缩成每票一两句，原文折进该票的 `<details>`。
+保留 `args.baseline` 的波次图、逐票实际交付、测试策略和最终授权口令。逐票计划验收可以压缩成每票一两句，原文折进该票的 `<details>`。
 
 ### 完成标准
 
@@ -82,7 +82,7 @@ Pele 已知限制：
 - 读者只看图，能说出改了哪个行为、新增和删除了什么。
 - 每条系统风险和缺口在变更图上有角标，每条流程风险在波次图上有角标，在 Merge Danger 有同号条目。
 - `args.design_compare` 为 true 时，每个改动的界面状态都有一行设计与实际对比，偏差有角标。
-- 页面无裸 JSON、无裸证据路径，`args.html` 的事实结论一条不少。
+- 页面无裸 JSON、无裸证据路径，`args.baseline` 的事实结论一条不少。
 
 ## Plan Review（旧 map）
 
