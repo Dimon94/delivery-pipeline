@@ -149,6 +149,7 @@ running/awaiting_human -> terminal | blocked
 created -> setup_blocked
 terminal(commit) -> integrated | integration_conflict | integration_checks_failed | blocked
 terminal(artifact/checks/verdict) -> consumed | blocked
+terminal(整体测试 checks 有新提交) -> integrated | integration_conflict | integration_checks_failed
 integrated/consumed -> cleanup_in_progress -> closed
 cleanup_in_progress -> close_pending -> closed
 any active state -> path_conflict | stale

@@ -31,13 +31,12 @@ checks与 verdict 是执行真相源。
 ## Artifact / Checks / Verdict Modes
 
 - `artifact`：验证 tracker/artifact URL/ID/body与 expected work item一致。
-- `checks`：验证完整命令、结果与失败细节；失败写 `blocked`并阻止 review。
+- `checks`：验证完整命令、结果与失败细节。失败写 `blocked` 并阻止 review。整体测试 lane 通过且登记的任务分支包含派发基线后的新提交时，Driver 先集成 `$BASE_COMMIT..$TERMINAL_COMMIT`，再推进 review。发生冲突时，merger 从该 lane 的 `base_commit` 与 `head_commit` 读取同一提交范围，沿用 Commit Mode 的冲突处理与验证，保留检查工件。
 - `verdict`：验证 Review fixed point 等于 map registry base commit、bundle 三文件在 fan-in 时可读、
   verdict/findings完整；`review_gate.py` 为 `FIX` 时把 findings 交给同一个 implementer lane 修复，
   每条 P0/P1 的反例变绿且完整测试通过即关闭，不开下一轮；反例修不绿写 `blocked`并阻止 closeout。
 
-三类都不要求 commit、不 cherry-pick。worktree必须 clean；若 owner确实需要 repo 变更，packet应改成
-`commit` mode并重派，不能把 dirty state当 artifact。成功写 `consumed`。
+工件、审查结论和没有新提交的检查成功后写 `consumed`。worktree 必须 clean。整体测试以外的检查若需要改仓库，先将 packet 改成 `commit` mode 再派发。
 
 三类失败以及 commit mode 的 focused checks 失败都按 `gate-state-machine.md` 的
 验收失败修复（ADR-0012）执行：先诊断、修复，再按原判据复验。

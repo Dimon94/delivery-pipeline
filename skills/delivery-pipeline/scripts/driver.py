@@ -373,8 +373,9 @@ def decide(state) -> dict:
         if row.get("role") == "map":
             continue
         if st == "terminal":
-            if row.get("output_mode") == "commit":
-                return act("fan_in", lane_attempt_id("fan_in", row), lane_id=lid, commit=row.get("head_commit"),
+            testing_commit = state.get("testing_commits", {}).get(lid)
+            if row.get("output_mode") == "commit" or testing_commit:
+                return act("fan_in", lane_attempt_id("fan_in", row), lane_id=lid, commit=testing_commit or row.get("head_commit"),
                            integration=mrow.get("integration_worktree_path"))
             return act("consume", lane_attempt_id("consume", row), lane_id=lid, output_mode=row.get("output_mode"),
                        verdict=row.get("verdict"))
@@ -511,7 +512,7 @@ def decide(state) -> dict:
                    lane_id=f"{d['map']}-testing", work_item=f"{d['map']}#testing",
                    strategy=thaw(d.get("test_strategy")))
     latest_testing = max(testing_rows, key=lambda r: r["lane_id"])
-    if latest_testing.get("state") not in closeout.DONE:
+    if not item_done((latest_testing,), integrated_mergers):
         return act("wait", "wait", lanes=[latest_testing["lane_id"]])
 
     review_rows = [r for r in lanes.values() if r.get("role") == "review"]
@@ -743,6 +744,8 @@ def apply(state, action, receipt) -> tuple[dict, list[dict]]:
             raise ValueError(f"{kind} 回执 state 非法")
         extra = {k: receipt[k] for k in ("integrated_commit", "blocked_reason", "verdict", "scope_drift", "focused_checks")
                  if k in receipt}
+        if kind == "fan_in":
+            extra["head_commit"] = args["commit"]
         lane_update(args["lane_id"], state=receipt["state"], **extra)
     elif kind == "closeout":
         if receipt["result"] not in ("closed", "close_pending"):
@@ -803,6 +806,22 @@ def load_work_types() -> dict[str, dict[str, str]] | None:
     return {task: {"label": entry["label"], "hint": entry["hint"]} for task, entry in work.items()}
 
 
+def testing_commits(lanes, map_id, integration, integration_branch) -> dict[str, str]:
+    """从已交回检查证据的整体测试 lane 读取任务分支上的新提交。"""
+    commits = {}
+    for row in lanes.values():
+        base, branch = row.get("base_commit"), row.get("branch")
+        if (row.get("state") != "terminal" or row.get("output_mode") != "checks"
+                or row.get("checks") == "fail" or not is_whole_change_testing(row, map_id)
+                or not base or not branch or branch == integration_branch):
+            continue
+        tip = run_git(integration, "rev-parse", "--verify", f"refs/heads/{branch}^{{commit}}")
+        head = tip.stdout.strip()
+        if tip.returncode == 0 and head != base and run_git(integration, "merge-base", "--is-ancestor", base, head).returncode == 0:
+            commits[row["lane_id"]] = head
+    return commits
+
+
 def load(map_dir: Path) -> dict:
     path = map_dir / DRIVER_FILE
     driver = json.loads(path.read_text()) if path.exists() else None
@@ -827,6 +846,7 @@ def load(map_dir: Path) -> dict:
                 state['integration_head'] = proc.stdout.strip()
         seen, head = driver.get('integration_seen'), state.get('integration_head')
         if head:
+            state["testing_commits"] = testing_commits(lanes, driver["map"], wt, mrow.get("integration_branch"))
             integrated_mergers = {}
             for row in lanes.values():
                 if not is_merger(row) or row.get("state") not in closeout.DONE:
@@ -1014,10 +1034,11 @@ def exec_fan_in(map_dir: Path, state, action) -> dict:
     if why:  # 走既有诊断修复链（ADR-0012）
         return {"state": "blocked", "blocked_reason": why}
     drift = {"scope_drift": "、".join(outside)} if outside else {}  # 越界只记偏差，合并评审页显示
-    # 拣 lane 相对集成 HEAD 的完整提交链；改动已在 HEAD 中的提交按空提交丢弃，全丢即幂等收口。
+    # 整体测试从派发基线取新增提交；空 cherry-pick 按已集成处理。
     start = run_git(wt, "rev-parse", "HEAD").stdout.strip()
+    base = row["base_commit"] if row.get("output_mode") == "checks" else "HEAD"
     if (run_git(wt, "merge-base", "--is-ancestor", commit, "HEAD").returncode != 0
-            and run_git(wt, "cherry-pick", "--empty=drop", f"HEAD..{commit}").returncode != 0):
+            and run_git(wt, "cherry-pick", "--empty=drop", f"{base}..{commit}").returncode != 0):
         run_git(wt, "cherry-pick", "--abort")
         return {"state": "integration_conflict", "blocked_reason": "cherry-pick 冲突"}
     head = run_git(wt, "rev-parse", "HEAD").stdout.strip()
@@ -1412,6 +1433,7 @@ def self_test() -> int:
     failures += _issue_sync_self_test()
     failures += _contract_self_test()
     failures += _idempotent_fan_in_self_test()
+    failures += _testing_fan_in_self_test()
     failures += _repair_fan_in_self_test()
     failures += _head_guard_self_test()
     failures += _merger_redispatch_self_test()
@@ -1844,6 +1866,70 @@ def _idempotent_fan_in_self_test() -> list[str]:
         if (action["id"], lane["state"], lane.get("blocked_reason")) != (
                 "dispatch:merger:T1", "integration_checks_failed", "focused checks 失败"):
             failures.append(f"DD-695 已配置的检查失败仍应派 merger，got {action}, state={lane['state']}")
+    return failures
+
+
+def _testing_fan_in_self_test() -> list[str]:
+    failures = []
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = str(Path(tmp, "integration"))
+        cli = [sys.executable, str(SCRIPTS / "driver.py")]
+        git = brief_delivery.git
+        subprocess.run(["git", "init", "-qb", "integration", repo], check=True)
+        git(repo, "config", "user.name", "Fixture")
+        git(repo, "config", "user.email", "fixture@example.invalid")
+        Path(repo, "governance.md").write_text("base\n")
+        git(repo, "add", "governance.md")
+        git(repo, "commit", "-qm", "base")
+        base = git(repo, "rev-parse", "HEAD")
+
+        cases = {"checks-only": ("dispatch:review", "closed", "0"),
+                 "failed": ("judge:diagnose:m1-testing:1", "blocked", "0"),
+                 "conflict": ("dispatch:merger:m1-testing", "integration_conflict", "0"),
+                 "commits": ("dispatch:review", "closed", "2")}
+        for outcome, expected in cases.items():
+            md = Path(tmp, outcome)
+            md.mkdir()
+            tree = str(md / "testing")
+            git(repo, "worktree", "add", "-qb", outcome, tree, base)
+            if outcome != "checks-only":
+                Path(tree, "governance.md").write_text("fixed\n")
+                git(tree, "commit", "-qam", "fix governance")
+                Path(tree, "test.txt").write_text("regression\n")
+                git(tree, "add", "test.txt")
+                git(tree, "commit", "-qm", "add regression")
+            worker_head = git(tree, "rev-parse", "HEAD")
+            if outcome == "conflict":
+                Path(repo, "governance.md").write_text("upstream\n")
+                git(repo, "commit", "-qam", "upstream edit")
+            start = git(repo, "rev-parse", "HEAD")
+            evidence = md / "checks.txt"
+            evidence.write_text("check exited 1\n" if outcome == "failed" else "check exited 0\n")
+            lane = _lane("m1-testing", "running", role="testing", work_item="m1#testing", output_mode="checks",
+                         worktree=tree, branch=outcome, base_commit=base,
+                         checks="fail" if outcome == "failed" else None, _file=None)
+            persist_lanes(md, [dict(MAP, integration_worktree_path=repo, integration_branch="integration", _file=None),
+                               *[_lane(i, "closed", _file=None) for i in ("T1", "T2", "T3", "T4")], lane])
+            write_json(md / DRIVER_FILE, _granted(integration_seen=start))
+            signal_out = subprocess.check_output([*cli, "signal", str(md), f"LANE_DONE m1-testing {evidence}"], text=True)
+            if json.loads(signal_out).get("state") != "terminal":
+                failures.append(f"DD-723 测试终态应记录证据：{signal_out.strip()}")
+            after = json.loads(subprocess.check_output([*cli, "run", str(md)], text=True))
+            saved = load(md)["lanes"]["m1-testing"]
+            count = git(repo, "rev-list", "--count", f"{start}..HEAD")
+            observed = f"DD-723 testing {outcome}: next={after['id']}, lane={saved['state']}, commits={count}"
+            if ((after["id"], saved["state"], count) != expected or saved.get("delivery") != str(evidence)
+                    or (outcome == "commits" and saved.get("integrated_commit") != git(repo, "rev-parse", "HEAD"))):
+                failures.append(observed)
+            if outcome == "conflict":
+                if saved.get("head_commit") != worker_head or not Path(tree).is_dir() or git(repo, "status", "--porcelain"):
+                    failures.append("DD-723 测试提交冲突应保留待合入提交与工作树，并退出 cherry-pick")
+                git(repo, "reset", "-q", "--hard", base)
+            elif outcome == "commits" and count == "2":
+                if (git(repo, "show", "HEAD:governance.md"), git(repo, "show", "HEAD:test.txt")) != ("fixed", "regression"):
+                    failures.append("DD-723 集成分支应包含测试 lane 两个提交的内容")
+                else:
+                    print(observed)
     return failures
 
 
