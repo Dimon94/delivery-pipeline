@@ -92,6 +92,6 @@ Pele 已知限制：
 
 ## 视觉与主题基线
 
-- 颜色、字体、圆角全部走宿主主题 CSS 变量（`--foreground`、`--muted-foreground`、`--card`、`--secondary`、`--border`、`--primary`、`--success`、`--warning`、`--destructive`、`--code-background`、`--radius`、`--font-sans`、`--font-mono`），附独立浏览器明暗回退。
-- `html`、`body` 和最外层容器保持透明、无外框、无顶部横幅、无左右大留白，高度随内容；宽屏（约 728px+）与窄屏都不横向溢出，宽图在自身容器内横向滚动。窄屏用 headless Chrome 的最小视口（500px）截图验证。
+- `:root` 必须声明 `color-scheme: light dark;`。颜色、字体、圆角全部走宿主主题 CSS 变量（`--foreground`、`--muted-foreground`、`--card`、`--secondary`、`--border`、`--primary`、`--success`、`--warning`、`--destructive`、`--code-background`、`--radius`、`--font-sans`、`--font-mono`），附独立浏览器明暗回退；链接 `a` 显式走 `var(--primary, ...)`。缺 `color-scheme: light dark;` 而使用透明背景与 `@media (prefers-color-scheme: dark)` 时，独立浏览器与 T3 文件预览会在深色模式下画白底浅字，`render_present` 与“通过”回执都会拒收。
+- `html`、`body` 和最外层容器保持透明、无外框、无顶部横幅、无左右大留白，高度随内容；宽屏（约 728px+）与窄屏都不横向溢出，宽图在自身容器内横向滚动。用 headless Chrome 验证窄屏（500px）与深色模式（`--blink-settings=preferredColorScheme=0`）截图，确认无白底浅字与溢出。
 - 用真实标签、真实提交短 SHA 与真实数据；长路径与原始 JSON 折进次级 `<details>`。
