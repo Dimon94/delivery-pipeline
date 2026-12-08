@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import fcntl
 import hashlib
+import math
 import re
 import json
 import os
@@ -44,6 +45,7 @@ import review_html  # noqa: E402
 
 DRIVER_FILE = "driver.json"
 VERSION = 1
+DEFAULT_ACCEPTANCE_TIMEOUT_SECONDS = 600
 
 # Halt 封闭清单（ADR-0026 决策 8）。清单外不得产生 halt。
 HALT_CLASSES = {
@@ -361,11 +363,16 @@ def decide(state) -> dict:
 
     for item, ticket in managed.items():
         rows = by_item.get(item, ())
-        if brief_delivery.complete(ticket, rows) and current_scenario(item) not in receipts:
-            return act('scenario', current_scenario(item), work_item=item, head=state.get('integration_head'))
-        if receipts.get(current_scenario(item), {}).get('ok') is False:
+        scenario = current_scenario(item)
+        if brief_delivery.complete(ticket, rows) and scenario not in receipts:
+            return act('scenario', scenario, work_item=item, head=state.get('integration_head'))
+        proof = receipts.get(scenario, {})
+        if proof.get('ok') is False:
+            reason = f'{item} 整票场景未通过'
+            if proof.get('reason'):
+                reason += f'。{proof["reason"]}'
             return act('halt', f'halt:plan_change:scenario:{item}', kind='plan_change', label=HALT_CLASSES['plan_change'],
-                       reason=f'{item} 整票场景未通过', evidence=[f'{DRIVER_FILE}#{current_scenario(item)}'], options=['修订计划后重审'])
+                       reason=reason, evidence=[f'{DRIVER_FILE}#{scenario}'], options=['修订计划后重审'])
 
     # 1. 程序收口：terminal → fan_in / consume；完成 → closeout
     for row in sorted(lanes.values(), key=lambda r: r["lane_id"]):
@@ -1053,6 +1060,19 @@ def run_git(cwd: str, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True, env=closeout.ENV)
 
 
+def acceptance_timeout(driver) -> float:
+    key, env = 'acceptance_timeout_seconds', 'DP_ACCEPTANCE_TIMEOUT_SECONDS'
+    value = driver.get(key, os.environ.get(env, DEFAULT_ACCEPTANCE_TIMEOUT_SECONDS))
+    message = f'{key} / {env} 必须是有限正数（秒）'
+    try:
+        timeout = float(value)
+    except (ValueError, TypeError, OverflowError) as error:
+        raise ValueError(message) from error
+    if isinstance(value, bool) or not math.isfinite(timeout) or timeout <= 0:
+        raise ValueError(message)
+    return timeout
+
+
 def exec_fan_in(map_dir: Path, state, action) -> dict:
     a = action["args"]
     wt, commit = a.get("integration"), a.get("commit")
@@ -1062,8 +1082,11 @@ def exec_fan_in(map_dir: Path, state, action) -> dict:
         return brief_delivery.integrate(wt, row, target)
     if not wt or not commit:
         return {"state": "integration_checks_failed", "blocked_reason": "缺 integration worktree 或 head_commit"}
-    brief = (state["driver"].get("contracts") or {}).get(row.get("work_item"))
-    why, outside = brief_delivery.audit(wt, row, brief, commit) if brief else (None, [])
+    d = state["driver"]
+    brief = (d.get("contracts") or {}).get(row.get("work_item"))
+    checks = (d.get("plan") or {}).get("focused_checks")
+    timeout = acceptance_timeout(d)
+    why, outside = brief_delivery.audit(wt, row, brief, commit, timeout=timeout) if brief else (None, [])
     if why:  # 走既有诊断修复链（ADR-0012）
         return {"state": "blocked", "blocked_reason": why}
     drift = {"scope_drift": "、".join(outside)} if outside else {}  # 越界只记偏差，合并评审页显示
@@ -1076,14 +1099,16 @@ def exec_fan_in(map_dir: Path, state, action) -> dict:
         return {"state": "integration_conflict", "blocked_reason": "cherry-pick 冲突"}
     head = run_git(wt, "rev-parse", "HEAD").stdout.strip()
     integrated = {"state": "integrated", "integrated_commit": head, **drift}
-    checks = (state["driver"].get("plan") or {}).get("focused_checks")
     if not checks:
         return {**integrated, "focused_checks": "skipped"}
     if head == start:
         return integrated
     same = run_git(wt, "rev-parse", "HEAD^{tree}").stdout.strip() == run_git(wt, "rev-parse", f"{commit}^{{tree}}").stdout.strip()
-    if not same and subprocess.run(checks, shell=True, cwd=wt, capture_output=True).returncode != 0:
-        return {"state": "integration_checks_failed", "integrated_commit": head, "blocked_reason": "focused checks 失败"}
+    if not same:
+        result = brief_delivery.run_check(checks, cwd=wt, timeout=timeout, shell=True, stdin=None)
+        if result.returncode != 0 or result.timeout_reason:
+            reason = result.timeout_reason or 'focused checks 失败'
+            return {"state": "integration_checks_failed", "integrated_commit": head, "blocked_reason": reason}
     return integrated
 
 
@@ -1190,7 +1215,8 @@ def exec_scenario(map_dir, state, action):
     ticket = next(t for t in state['driver']['plan']['tickets'] if t['id'] == item)
     mrow = map_row(state['lanes'])
     proof = brief_delivery.scenario(mrow['integration_worktree_path'], ticket,
-                                    lanes_by_item(state['lanes'])[item], mrow.get('integration_branch'))
+                                    lanes_by_item(state['lanes'])[item], mrow.get('integration_branch'),
+                                    timeout=acceptance_timeout(state['driver']))
     if proof['base'] != action['args']['head']:
         raise ValueError('集成 HEAD 已变化，请重读当前场景')
     return proof

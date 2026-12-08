@@ -1,9 +1,36 @@
 """已审核的父票合同、执行回执和集成场景。Driver 拥有状态迁移。"""
+import os
 import re
+import signal
 import subprocess
+from contextlib import suppress
+from dataclasses import dataclass
 
 
 SHA = re.compile(r'(?:[0-9a-f]{40}|[0-9a-f]{64})')
+
+
+@dataclass(frozen=True)
+class CheckResult:
+    returncode: int
+    stdout: str
+    timeout_reason: str | None = None
+
+
+def run_check(check, *, cwd, timeout: float, shell: bool = False, stdin=subprocess.DEVNULL) -> CheckResult:
+    with subprocess.Popen(check, cwd=cwd, shell=shell, stdin=stdin, stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT, text=True, errors='replace', start_new_session=True) as proc:
+        try:
+            stdout, _ = proc.communicate(timeout=timeout)
+        except BaseException as error:
+            with suppress(ProcessLookupError):
+                os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
+            if not isinstance(error, subprocess.TimeoutExpired):
+                raise
+            stdout = (error.output or b'').decode(proc.stdout.encoding, errors='replace')
+            return CheckResult(proc.returncode, stdout, f'验收命令超时（{timeout:g} 秒）')
+        return CheckResult(proc.returncode, stdout)
 
 
 def has_briefs(ticket):
@@ -96,17 +123,21 @@ def integrate(tree, row, target):
     return {'state': 'integrated', 'integrated_commit': git(tree, 'rev-parse', 'HEAD')}
 
 
-def scenario(tree, ticket, rows, target):
+def scenario(tree, ticket, rows, target, *, timeout):
     head = git(tree, 'rev-parse', 'HEAD')
     if not complete(ticket, rows) or git(tree, 'symbolic-ref', '--short', 'HEAD') != target or git(tree, 'status', '--porcelain'):
         raise ValueError('整票验收缺少已集成片或干净的集成分支')
     for r in rows:
         git(tree, 'merge-base', '--is-ancestor', r['head_commit'], head)
     check = ticket['scenario_check']
-    p = subprocess.run(check, cwd=tree, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    p = run_check(check, cwd=tree, timeout=timeout)
     observed = p.stdout.strip()[:4096]
-    ok = p.returncode == 0 and bool(observed) and git(tree, 'rev-parse', 'HEAD') == head and not git(tree, 'status', '--porcelain')
-    return dict(ok=ok, base=head, check=check, observed=observed, exit_code=p.returncode)
+    ok = (not p.timeout_reason and p.returncode == 0 and bool(observed)
+          and git(tree, 'rev-parse', 'HEAD') == head and not git(tree, 'status', '--porcelain'))
+    proof = dict(ok=ok, base=head, check=check, observed=observed, exit_code=p.returncode)
+    if p.timeout_reason:
+        proof['reason'] = p.timeout_reason
+    return proof
 
 
 # ---------- 派发合同：每张 commit 票一份，执行通道不变 ----------
@@ -135,7 +166,7 @@ def covers(entry, path):
     return entry == path or (entry.endswith('/') and path.startswith(entry))
 
 
-def audit(integration, row, b, commit):
+def audit(integration, row, b, commit, *, timeout):
     """交付提交对照合同：返回 (违约原因或 None, 越出可写范围的文件)。执行者的自述不参与判定。
 
     空变更与验收不过是违约，不进集成分支。越界只记偏差：新文件的名字派发前常定不准，先量再拦（ADR-0028）。"""
@@ -148,7 +179,10 @@ def audit(integration, row, b, commit):
             return '合同违约：净变更为空', outside
         if not tree or git(tree, 'rev-parse', 'HEAD') != commit:
             return '合同违约：执行工作树的 HEAD 不是交付提交', outside
-        rc = subprocess.run(b['check'], cwd=tree, stdin=subprocess.DEVNULL, capture_output=True).returncode
+        result = run_check(b['check'], cwd=tree, timeout=timeout)
+        if result.timeout_reason:
+            return f'合同违约：{result.timeout_reason}', outside
+        rc = result.returncode
         if rc or git(tree, 'rev-parse', 'HEAD') != commit or git(tree, 'status', '--porcelain'):
             return f'合同违约：验收命令退出 {rc}，或验收后工作树不干净', outside
     except (ValueError, OSError) as error:

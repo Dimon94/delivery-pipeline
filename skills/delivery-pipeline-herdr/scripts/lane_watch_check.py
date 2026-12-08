@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """用 fake Herdr 复跑终态监听与去重，不等待真实轮询间隔。"""
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -88,6 +89,12 @@ def run(root: Path, **env):
              'LANE_WATCH_STATE_DIR': str(root), **env},
         capture_output=True, text=True, timeout=30,
     )
+
+
+def git(cwd, *args):
+    result = driver.run_git(str(cwd), *args)
+    result.check_returncode()
+    return result.stdout.strip()
 
 
 def case_stale_visible_no_false_wake(root: Path):
@@ -189,11 +196,6 @@ def case_review_repair_wakes(root: Path, answer='pass'):
     repo, tree = root / 'integration', root / 'fix'
     repo.mkdir()
 
-    def git(cwd, *args):
-        result = driver.run_git(str(cwd), *args)
-        result.check_returncode()
-        return result.stdout.strip()
-
     git(repo, 'init', '-qb', 'map')
     git(repo, 'config', 'user.name', 'Fixture')
     git(repo, 'config', 'user.email', 'fixture@example.invalid')
@@ -262,6 +264,60 @@ def case_review_repair_wakes(root: Path, answer='pass'):
     else:
         assert review['state'] == 'blocked' and after['id'] == 'judge:diagnose:review:2', (review, after)
         print(f"DD-697 review: lane={review['state']}, next={after['id']}")
+
+
+def case_acceptance_timeout_wakes(root: Path):
+    repo, tree = root / 'integration', root / 'work'
+    git(root, 'init', '-qb', 'map', str(repo))
+    git(repo, 'config', 'user.name', 'Fixture')
+    git(repo, 'config', 'user.email', 'fixture@example.invalid')
+    git(repo, 'commit', '-qm', 'base', '--allow-empty')
+    base = git(repo, 'rev-parse', 'HEAD')
+    git(repo, 'worktree', 'add', '-qb', 'work', str(tree))
+    (tree / 'work.txt').write_text('work\n')
+    git(tree, 'add', 'work.txt')
+    git(tree, 'commit', '-qm', 'work')
+    commit = git(tree, 'rev-parse', 'HEAD')
+    setup_case(root, ['worker idle', f'LANE_DONE lane {commit}'])
+
+    child_pid = root / 'child.pid'
+    child = 'import time; time.sleep(5)'
+    hanging_check = (
+        'from pathlib import Path\n'
+        'import subprocess, sys\n'
+        f'p = subprocess.Popen([sys.executable, "-c", {child!r}])\n'
+        'Path(sys.argv[1]).write_text(str(p.pid))\n'
+        'p.wait()\n'
+    )
+    plan = {'tickets': [{'id': 'lane'}]}
+    driver.write_json(root / 'driver.json', {
+        'map': 'm1', 'plan': plan, 'published': 'fixture', 'grant': {'plan_sha': driver.plan_sha(plan)},
+        'acceptance_timeout_seconds': 1,
+        'contracts': {'lane': {'writable': ['work.txt'],
+                               'check': [sys.executable, '-c', hanging_check, str(child_pid)]}},
+    })
+    driver.persist_lanes(root, [
+        {'lane_id': 'm1', 'role': 'map', 'state': 'running', 'integration_worktree_path': str(repo),
+         'integration_branch': 'map', '_file': None},
+        {'lane_id': 'lane', 'work_item': 'lane', 'role': 'backend', 'output_mode': 'commit', 'state': 'running',
+         'worktree': str(tree), 'branch': 'work', '_file': None},
+    ])
+    result = run(root, LANE_WATCH_BACKEND='tui', LANE_WATCH_MAP_DIR=str(root),
+                 DP_DRIVER_RUN=str(SCRIPT.with_name('driver_run.py')), DP_ACCEPTANCE_TIMEOUT_SECONDS='20')
+    assert result.returncode == 0, result.stderr
+    lane = driver.closeout.latest_rows(root)['lane']
+    prompts = prompts_of(root)
+    reason = lane.get('blocked_reason') or ''
+    print(f"DD-730: lane={lane['state']}, reason={reason or '无'}, WAKE={len(prompts)}", flush=True)
+    assert lane['state'] == 'blocked' and '验收命令超时（1 秒）' in reason, lane
+    assert git(repo, 'rev-parse', 'HEAD') == base, '验收超时的提交进入了集成分支'
+    child_state = subprocess.run(['ps', '-o', 'stat=', '-p', child_pid.read_text()],
+                                 capture_output=True, text=True).stdout.strip()
+    assert not child_state or child_state.startswith('Z'), f'验收子进程仍存活：{child_state}'
+    with (root / '.driver.lock').open('a') as guard:
+        fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    assert len(prompts) == 1 and 'WAKE: Driver Action' in prompts[0][1] and 'judge:diagnose:lane:1' in prompts[0][1], prompts
+    print('DD-730: 子进程已结束，锁可重新获取，协调者收到验收诊断 Action')
 
 
 def case_blocked_wakes_once_then_resumes_for_done(root: Path):
@@ -335,6 +391,7 @@ def main():
             case_jsonl_commit_suffix_wakes,
             case_jsonl_sibling_lane_silent,
             case_driver_quiet_and_wake,
+            case_acceptance_timeout_wakes,
             case_review_repair_wakes,
             lambda root: case_review_repair_wakes(root, 'blocked'),
             case_blocked_wakes_once_then_resumes_for_done,

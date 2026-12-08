@@ -41,6 +41,11 @@ checks与 verdict 是执行真相源。
 三类失败以及 commit mode 的 focused checks 失败都按 `gate-state-machine.md` 的
 验收失败修复（ADR-0012）执行：先诊断、修复，再按原判据复验。
 
+Driver 执行的合同验收、整票场景和 focused checks 默认每条命令最多运行 600 秒。需要覆盖时，在 map 的
+`driver.json` 顶层设 `acceptance_timeout_seconds`，或为启动 Driver 的进程设置环境变量
+`DP_ACCEPTANCE_TIMEOUT_SECONDS`。值须为有限正数，单位为秒，map 配置优先。超时后 Driver 终止验收进程组，
+记录超时原因并走该验收原有的失败路径。
+
 ## Cleanup
 
 `integrated` 或 `consumed` 后统一，各壳只换第 1 步：
