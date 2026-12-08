@@ -543,7 +543,7 @@ def decide(state) -> dict:
         page = str(Path(html).with_name(SHOW_ME_MERGE_REVIEW)) if html else None
         return act("ask_human", f"review:merge:{sha}", kind="merge-review", html=page, baseline=html,
                    design_compare=touches_ui(d["plan"]),
-                   reply="回复\"通过\"授权 push、建 PR、等 CI 并按分支合同合入收尾")
+                   reply="回复「通过」授权 push、建 PR、等 CI 并按分支合同合入收尾。可以附上说明。")
     remote = d.get("remote") or {}
     for step in REMOTE_STEPS:
         if not remote.get(step):
@@ -607,6 +607,22 @@ def record_decision(d, receipt, phase, artifact, required=False):
             or not isinstance(decision.get("evidence"), list) or not decision["evidence"]):
         raise ValueError("自动调整需要 decision.reason、decision.change 与 decision.evidence 坐标")
     d.setdefault("planning_decisions", []).append({"phase": phase, "artifact": artifact, **decision})
+
+
+def approves_merge_review(reply) -> bool:
+    if not isinstance(reply, str):
+        return False
+    approval = re.fullmatch(r"通过(?:[\s，,。．.、；;：:！!（(]+(.*))?", reply.strip(), flags=re.DOTALL)
+    if not approval:
+        return False
+    note = approval[1] or ""
+    hold = (r"[？?]|[不未]通过|如果|除非|前提|条件是|只要|只有|仅当|后再|再说"
+            r"|(?<![无不])(?<!没有)(?<!无需)(?<!不必)(?:暂停|暂缓|搁置|阻断|阻塞)"
+            r"|(?:^|[，,。；;])\s*(?:但)?若(?!干)")
+    pending = r"(?:先|待)(?:修复|修正|修改|确认|验收|验证|复核)"
+    release = r"(?:合并|合入|推送|发布|放行|上线|继续|合(?=$|[\s，,。；;)）]))"
+    blocked_release = rf"(?:不(?:要|得|能|应|同意|可以|允许)?|拒绝|反对|禁止|否决|别|再|才)(?:立即|现在|先)?{release}"
+    return not re.search(rf"{hold}|{pending}|{blocked_release}", note)
 
 
 def apply(state, action, receipt) -> tuple[dict, list[dict]]:
@@ -681,7 +697,7 @@ def apply(state, action, receipt) -> tuple[dict, list[dict]]:
                 d["plan_check"] = None
                 d.setdefault("gates", {})["tickets"] = None
         elif args["kind"] == "merge-review":
-            if str(reply).strip() == "通过":
+            if approves_merge_review(reply):
                 d.setdefault("reviews", {}).setdefault("merge", {})["approved"] = True
             else:
                 d.setdefault("halt_log", []).append({"id": ident, "decision": reply})
@@ -1005,7 +1021,7 @@ def record(map_dir: Path, ident: str, receipt, action: dict | None = None) -> di
             new.setdefault("receipts", {})[render_action["id"]] = updated
             write_json(map_dir / DRIVER_FILE, new)
             raise ValueError(f"蜂巢执行预检已变化，请重新查看 {updated['html']}")
-    if action['args'].get('kind') == 'merge-review' and isinstance(receipt, dict) and str(receipt.get('reply')).strip() == '通过':
+    if action['args'].get('kind') == 'merge-review' and isinstance(receipt, dict) and approves_merge_review(receipt.get('reply')):
         require_show_me(action['args'].get('baseline') or action['args'].get('html'), action['args'].get('design_compare'))
     new, updates = apply(state, action, receipt)
     persist_lanes(map_dir, updates)
@@ -1441,6 +1457,7 @@ def self_test() -> int:
     failures += _review_html_self_test()
     failures += _merge_review_show_me_self_test()
     failures += _merge_review_open_self_test()
+    failures += _merge_review_reply_self_test()
     for f in failures:
         print("FAIL", f)
     print("driver self-test:", "fail" if failures else "pass", f"({len(_cases())} cases)")
@@ -1540,6 +1557,54 @@ def _merge_review_show_me_self_test() -> list[str]:
     if (touches_ui({"tickets": [{"task": "backend"}, {"task": "frontend"}]}) is not True
             or touches_ui({"tickets": [{"task": "backend"}]}) is not False):
         failures.append("design/frontend 票才算涉及 UI")
+    return failures
+
+
+def _merge_review_reply_self_test() -> list[str]:
+    failures = []
+    with tempfile.TemporaryDirectory() as tmp:
+        md = Path(tmp)
+        cli = [sys.executable, str(SCRIPTS / "driver.py")]
+        persist_lanes(md, [dict(MAP, _file=None),
+                           *[_lane(i, "closed", _file=None) for i in ("T1", "T2", "T3", "T4")],
+                           _lane("t", "closed", role="testing", work_item="m1#testing", _file=None),
+                           _lane("r", "closed", role="review", verdict="PASS", _file=None)])
+        write_json(md / DRIVER_FILE, _granted())
+        present = run(md)
+        page, baseline = Path(present["args"]["html"]), Path(present["args"]["baseline"])
+        ident = f"review:merge:{load(md)['driver']['reviews']['merge']['sha']}"
+        pending = (md / DRIVER_FILE).read_text()
+        approval = "通过，保留 presence.withdrawn"
+
+        def reply(value):
+            return subprocess.run([*cli, "record", str(md), ident, json.dumps({"reply": value}, ensure_ascii=False)],
+                                  capture_output=True, text=True)
+
+        rejected = reply(approval)
+        if rejected.returncode != 1 or page.name not in rejected.stderr or (md / DRIVER_FILE).read_text() != pending:
+            failures.append(f"DD-723 Merge Review 缺页：record exit={rejected.returncode}，期望 1 且保留待审状态")
+        (md / DRIVER_FILE).write_text(pending)
+        page.write_text('<section data-design-compare><figure data-side="design">v5</figure>'
+                        '<figure data-side="actual">app</figure></section>')
+        os.utime(page, (baseline.stat().st_mtime + 5,) * 2)
+
+        for value, approved in ((approval, True), ("通过", True), ("通过（保留原行为）", True), ("通过，无阻塞项", True),
+                                ("不通过", False), ("通过？", False), ("通过率待确认", False),
+                                ("通过，但先暂停合并", False), ("通过，验收通过后再合并", False),
+                                ("通过，先修复回归再合入", False), ("通过，暂不可以合并", False),
+                                ("通过，但我反对合并", False)):
+            (md / DRIVER_FILE).write_text(pending)
+            reply(value).check_returncode()
+            saved = load(md)["driver"]
+            next_action = json.loads(subprocess.check_output([*cli, "run", str(md)], text=True))["id"]
+            decision = saved["reviews"]["merge"].get("approved", False)
+            paused = bool(saved.get("halt_log"))
+            observed = f"DD-723 Merge Review {value!r}: approved={decision}, paused={paused}, next={next_action.split(':', 2)[:2]}"
+            if (decision, paused, next_action if approved else next_action == ident) != (
+                    approved, not approved, "remote:push" if approved else True):
+                failures.append(observed)
+            elif value == approval:
+                print(observed)
     return failures
 
 

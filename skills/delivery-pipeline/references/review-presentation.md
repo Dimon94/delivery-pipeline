@@ -10,6 +10,8 @@ Merge Review 的事实基线是 `args.baseline`（`merge-review.html`）。Plan 
 
 给人看的只有同目录的 `show-me-merge-review.html`。`ask_human` 的 `args.html` 就是这个路径。该页缺失或旧于 `args.baseline` 时，`run` 不交 `ask_human`，改交 `render_present`：把最新审核页写到 `args.html`，同名旧页直接覆盖，再 `record` 这个 id，然后重新 `run`。页没写好时 record 失败。写好之前不要打开 `args.baseline`。人回复「通过」时，页仍缺失或更旧，Driver 拒收。审核页保留 `args.baseline` 的全部事实结论（验收证据、风险、偏差、计划对照、回复指令），数字照抄，缺失写 `Unknown`。
 
+Merge Review 可回复「通过」或在开头写「通过」并附说明，例如「通过，保留原行为」。Driver 对两种回复执行同样的审核页校验。含否定、阻断条件或暂停要求的回复保留在当前评审门。
+
 动手前先读 diff 和各票验收：基线取 `driver.json` 首票合同的 `base`，HEAD 取 `args.baseline` 上的集成 HEAD；两者对不上时以 `args.baseline` 为准，并在页头注明。然后回答一句话：**用户或调用方从此看到的哪个行为变了**。这句话是页面主标题；每张变更图另起小标题，说它画的是哪一面。
 
 ### 1. Summary：变更图
