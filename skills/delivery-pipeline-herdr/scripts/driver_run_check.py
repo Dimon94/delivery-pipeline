@@ -78,6 +78,41 @@ def check_closeout(root: Path):
     assert receipt["result"] == "close_pending" and not closed, receipt
     assert closeout([], {}) == ({"result": "closed"}, False)  # 已不在：幂等
 
+    # Core 后端 closeout：按 backend=core 校验 hc get 身份并调用 hc kill + hc rm
+    fake_hc = '''#!/usr/bin/env python3
+import json, os, sys
+state = json.load(open(os.environ["FAKE_HC_STATE"]))
+open(os.environ["FAKE_HC_STATE"] + ".log", "a").write(" ".join(sys.argv[1:]) + "\\n")
+cmd = sys.argv[1]
+if cmd == "get":
+    term = state.get(sys.argv[-1])
+    if not term:
+        sys.exit(1)
+    print(json.dumps(term))
+elif cmd in ("kill", "rm"):
+    print(json.dumps({"ok": True}))
+'''
+    (bin_dir / "hc").write_text(fake_hc)
+    (bin_dir / "hc").chmod(0o755)
+    hc_state_file = root / "hc.json"
+    os.environ["FAKE_HC_STATE"] = str(hc_state_file)
+    core_row = {"lane_id": "T2", "herdr": json.dumps({"backend": "core", "pane_id": "t7", "agent_name": "t2"})}
+    core_state, core_action = {"lanes": {"T2": core_row}}, {"args": {"lane_id": "T2"}}
+
+    def closeout_core(terms):
+        hc_state_file.write_text(json.dumps(terms))
+        log = Path(str(hc_state_file) + ".log")
+        log.unlink(missing_ok=True)
+        receipt = driver_run.EXECUTORS["closeout"](root, core_state, core_action)
+        return receipt, log.read_text() if log.exists() else ""
+
+    receipt, log = closeout_core({"t7": {"address": "t7", "name": "t2", "state": "live"}})
+    assert receipt == {"result": "closed"} and "kill --json t7" in log and "rm --json t7" in log, (receipt, log)
+    receipt, log = closeout_core({"t7": {"address": "t7", "name": "other", "state": "live"}})
+    assert receipt["result"] == "close_pending" and "kill" not in log, (receipt, log)
+    receipt, _ = closeout_core({})
+    assert receipt == {"result": "closed"}, receipt
+
 
 def check_review_dispatch(root: Path, integ: Path, base: dict):
     """DD-695：以相对工作树根目录走 Driver → dispatch.py，替身只接管 Herdr I/O。"""

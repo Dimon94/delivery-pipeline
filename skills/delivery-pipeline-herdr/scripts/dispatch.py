@@ -185,16 +185,84 @@ def find_pane(value: object) -> dict | None:
     return None
 
 
+def hc_json(*args: str) -> dict:
+    result = subprocess.run(["hc", *args], text=True, capture_output=True)
+    if result.returncode != 0:
+        raise HerdrError(args, result.stderr.strip() or result.stdout.strip())
+    return json.loads(result.stdout) if result.stdout.strip() else {}
+
+
+def core_extract_argv(startup_argv: list[str]) -> list[str]:
+    if len(startup_argv) < 4 or startup_argv[:3] != ["herdr", "agent", "start"]:
+        raise DispatchError("startup_request 不是 herdr agent start 请求")
+    try:
+        kind = startup_argv[startup_argv.index("--kind") + 1]
+        sep = startup_argv.index("--")
+    except (ValueError, IndexError) as error:
+        raise DispatchError("startup_request 缺少 --kind 或 --") from error
+    import shutil
+    resolved = shutil.which(kind) or kind
+    env_path = os.environ.get("PATH", "")
+    prefix = ["env", f"PATH={env_path}"] if env_path else []
+    return [*prefix, resolved, *startup_argv[sep + 1:]]
+
+
+def core_wait_working(addr: str, timeout_s: float = 20.0) -> bool:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        try:
+            cur = hc_json("get", "--json", addr)
+            if (cur.get("status") or {}).get("state") == "working":
+                return True
+        except (HerdrError, json.JSONDecodeError):
+            pass
+        time.sleep(0.25)
+    return False
+
+
+def core_close_terminal(addr: str) -> None:
+    subprocess.run(["hc", "kill", "--json", addr], capture_output=True)
+    subprocess.run(["hc", "rm", "--json", addr], capture_output=True)
+
+
+def core_sync_app_labels(workspace_id: str, workspace_label: str | None, tab_id: str, tab_label: str, pane_id: str, title: str) -> None:
+    try:
+        ls = subprocess.run(["herdr-app", "ls"], capture_output=True, text=True, timeout=3)
+        if ls.returncode != 0:
+            return
+        if workspace_label:
+            subprocess.run(["herdr-app", "do", "space.rename", "--id", workspace_id, "--name", workspace_label], capture_output=True, timeout=3)
+        if tab_label:
+            subprocess.run(["herdr-app", "do", "tab.rename", "--id", tab_id, "--name", tab_label], capture_output=True, timeout=3)
+        if title:
+            subprocess.run(["herdr-app", "do", "pane.rename", "--pane", pane_id, "--name", title], capture_output=True, timeout=3)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
 def coordinator() -> dict:
     env = {k: os.environ.get(k, "") for k in ("HERDR_ENV", "HERDR_WORKSPACE_ID", "HERDR_TAB_ID", "HERDR_PANE_ID")}
-    if env["HERDR_ENV"] != "1" or not all(env.values()):
-        raise DispatchError("dispatch unavailable: not inside a Herdr pane")
-    pane = find_pane(herdr("pane", "current", "--current")) or {}
-    actual = (pane.get("workspace_id"), pane.get("tab_id"), pane.get("pane_id"))
-    expected = (env["HERDR_WORKSPACE_ID"], env["HERDR_TAB_ID"], env["HERDR_PANE_ID"])
-    if actual != expected:
-        raise DispatchError(f"coordinator pane readback mismatch: {actual} != {expected}")
-    return {"workspace_id": actual[0], "tab_id": actual[1], "pane_id": actual[2]}
+    if env["HERDR_ENV"] == "1" and all(env.values()):
+        pane = find_pane(herdr("pane", "current", "--current")) or {}
+        actual = (pane.get("workspace_id"), pane.get("tab_id"), pane.get("pane_id"))
+        expected = (env["HERDR_WORKSPACE_ID"], env["HERDR_TAB_ID"], env["HERDR_PANE_ID"])
+        if actual != expected:
+            raise DispatchError(f"coordinator pane readback mismatch: {actual} != {expected}")
+        return {"backend": "tui", "workspace_id": actual[0], "tab_id": actual[1], "pane_id": actual[2]}
+    hc_id = os.environ.get("HC_TERMINAL_ID", "").strip()
+    if hc_id:
+        term = hc_json("get", "--json", hc_id)
+        addr = term.get("address")
+        if addr != hc_id:
+            raise DispatchError(f"coordinator core terminal readback mismatch: {addr} != {hc_id}")
+        labels = term.get("labels") or {}
+        return {
+            "backend": "core",
+            "workspace_id": labels.get("herdr.space") or "core-default",
+            "tab_id": labels.get("herdr.tab") or addr,
+            "pane_id": addr,
+        }
+    raise DispatchError("dispatch unavailable: not inside a Herdr pane")
 
 
 def place(coord: dict, worktree: str, prefix: str) -> dict:
@@ -486,46 +554,83 @@ def main() -> int:
             lane_registry.freeze_review_plan(registry, args.lane, review, args.request_id)
             persisted = lane_registry.load_review_plan(registry, args.lane, args.request_id)
             lane_registry.verify_review_packet(persisted, actual)
-        # 同批并发 dispatch 时串行化落位，避免同时 split 同一 tab 或重复开 X。
-        lock_path = Path(os.environ.get("TMPDIR", "/tmp")) / f"dp-dispatch-{coord['workspace_id'].replace(':', '_')}.lock"
-        with open(lock_path, "w") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            if args.workspace_label:
-                herdr("workspace", "rename", coord["workspace_id"], args.workspace_label)
-            pane = place(coord, args.worktree, args.tab_prefix)
         name = agent_name(args.lane)
-        row["herdr"] = {**pane, "agent_name": name, "coordinator_pane_id": coord["pane_id"]}
-        write_registry(registry, row)
-        argv = mc.startup_request(plan, worker_name=name, pane_id=pane["pane_id"], cwd=args.worktree)
-        mc.pretrust_workspace(plan["agent"], args.worktree)
-        if review is not None:
-            row["herdr"].update(startup_state="launching", request_id=args.request_id, argv=argv)
-            write_registry(registry, row)
-        is_codex = plan["agent"] == "codex"
-        try:
-            reply = herdr(*argv[1:])
-        except HerdrError as error:
-            if not is_codex or review is not None or error.native_code != "agent_not_ready":
-                raise
-            codex_agent(name, pane["pane_id"])
-        if review is not None:
-            row["herdr"].update(startup_state="completed", receipt={"request_id":args.request_id, "native":reply})
-            write_registry(registry, row)
-        herdr("pane", "rename", pane["pane_id"], args.title)
         prompt = f"完整读取 {args.packet} 并严格按其中全部指令执行。"
-        if is_codex:
-            deliver_codex_prompt(name, pane["pane_id"], prompt, review=review is not None)
-        else:
-            herdr("agent", "prompt", name, prompt)
-            if not wait_working(name):
+        if coord["backend"] == "core":
+            worker_tab = f"tab-{name}"
+            argv = mc.startup_request(plan, worker_name=name, pane_id=name, cwd=args.worktree)
+            mc.pretrust_workspace(plan["agent"], args.worktree)
+            cli_argv = core_extract_argv(argv)
+            if review is not None:
+                row["herdr"] = {"backend": "core", "workspace_id": coord["workspace_id"], "tab_id": worker_tab,
+                                "agent_name": name, "coordinator_pane_id": coord["pane_id"],
+                                "startup_state": "launching", "request_id": args.request_id, "argv": cli_argv}
+                write_registry(registry, row)
+            created = hc_json(
+                "run", "--bg", "--keep", "--json", "--name", name, "--cwd", args.worktree,
+                "--label", f"herdr.space={coord['workspace_id']}",
+                "--label", f"herdr.tab={worker_tab}",
+                "--label", f"herdr.lane_label={args.title}",
+                "--", *cli_argv,
+            )
+            addr = created.get("address") or (created.get("terminal") or {}).get("address")
+            if not addr:
+                raise DispatchError("hc run response missing terminal address")
+            pane = {"backend": "core", "workspace_id": coord["workspace_id"], "tab_id": worker_tab,
+                    "pane_id": addr, "terminal_id": addr}
+            row["herdr"] = {**pane, "agent_name": name, "coordinator_pane_id": coord["pane_id"]}
+            if review is not None:
+                row["herdr"].update(startup_state="completed", receipt={"request_id": args.request_id, "native": created})
+            write_registry(registry, row)
+            core_sync_app_labels(coord["workspace_id"], args.workspace_label, worker_tab, args.tab_prefix, addr, args.title)
+            hc_json("send", "--json", addr, prompt)
+            if not core_wait_working(addr):
                 if review is not None:
                     raise DispatchError("inspect original review: working Unknown; preserve pane/packet, do not re-prompt")
+                hc_json("send", "--json", addr, prompt)
+                if not core_wait_working(addr):
+                    core_close_terminal(addr)
+                    raise DispatchError("agent did not reach working after one re-prompt")
+        else:
+            # 同批并发 dispatch 时串行化落位，避免同时 split 同一 tab 或重复开 X。
+            lock_path = Path(os.environ.get("TMPDIR", "/tmp")) / f"dp-dispatch-{coord['workspace_id'].replace(':', '_')}.lock"
+            with open(lock_path, "w") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                if args.workspace_label:
+                    herdr("workspace", "rename", coord["workspace_id"], args.workspace_label)
+                pane = place(coord, args.worktree, args.tab_prefix)
+            row["herdr"] = {**pane, "agent_name": name, "coordinator_pane_id": coord["pane_id"]}
+            write_registry(registry, row)
+            argv = mc.startup_request(plan, worker_name=name, pane_id=pane["pane_id"], cwd=args.worktree)
+            mc.pretrust_workspace(plan["agent"], args.worktree)
+            if review is not None:
+                row["herdr"].update(startup_state="launching", request_id=args.request_id, argv=argv)
+                write_registry(registry, row)
+            is_codex = plan["agent"] == "codex"
+            try:
+                reply = herdr(*argv[1:])
+            except HerdrError as error:
+                if not is_codex or review is not None or error.native_code != "agent_not_ready":
+                    raise
+                codex_agent(name, pane["pane_id"])
+            if review is not None:
+                row["herdr"].update(startup_state="completed", receipt={"request_id":args.request_id, "native":reply})
+                write_registry(registry, row)
+            herdr("pane", "rename", pane["pane_id"], args.title)
+            if is_codex:
+                deliver_codex_prompt(name, pane["pane_id"], prompt, review=review is not None)
+            else:
                 herdr("agent", "prompt", name, prompt)
                 if not wait_working(name):
-                    subprocess.run(["herdr", "pane", "close", pane["pane_id"]], capture_output=True)
-                    raise DispatchError("agent did not reach working after one re-prompt")
+                    if review is not None:
+                        raise DispatchError("inspect original review: working Unknown; preserve pane/packet, do not re-prompt")
+                    herdr("agent", "prompt", name, prompt)
+                    if not wait_working(name):
+                        subprocess.run(["herdr", "pane", "close", pane["pane_id"]], capture_output=True)
+                        raise DispatchError("agent did not reach working after one re-prompt")
         log = open(Path(os.environ.get("TMPDIR", "/tmp")) / f"lane-watch-{name}.log", "ab")
         watch_env = dict(os.environ)
+        watch_env["LANE_WATCH_BACKEND"] = coord["backend"]
         if args.map_registry != "none" and (Path(args.map_registry).parent / "driver.json").exists():
             watch_env["LANE_WATCH_MAP_DIR"] = str(Path(args.map_registry).parent)  # ADR-0026：终态先交 Driver
         subprocess.Popen([str(WATCHER), pane["pane_id"], coord["pane_id"], args.lane, args.title],

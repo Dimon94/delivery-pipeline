@@ -367,6 +367,65 @@ def main() -> int:
                 or mg_row.get("merges") != "T1" or "merges" in fb_row):
             failures.append(f"merger --merges registry write failed: rc={result.returncode} out={result.stdout} err={result.stderr} row={mg_row}")
 
+        # 15. Core 后端（HC_TERMINAL_ID）派发：读回 coordinator 终端，经 hc run 启动并经 hc send 投递，写入 backend=core。
+        core_root = root / "core-case"
+        core_root.mkdir()
+        core_bin = core_root / "bin"
+        core_bin.mkdir()
+        hc_log = core_root / "hc.log"
+        fake_hc = f'''#!{sys.executable}
+import json, sys
+args = sys.argv[1:]
+open({str(hc_log)!r}, "a").write(json.dumps(args) + "\\n")
+cmd = args[0]
+if cmd == "get":
+    addr = args[-1]
+    if addr == "t1":
+        print(json.dumps({{"address": "t1", "state": "live", "labels": {{"herdr.space": "epic-dd-900", "herdr.tab": "tab-coord"}}}}))
+    else:
+        print(json.dumps({{"address": addr, "state": "live", "name": "core-lane", "status": {{"state": "working"}}}}))
+elif cmd == "run":
+    print(json.dumps({{"address": "t8", "state": "live"}}))
+elif cmd in ("send", "kill", "rm"):
+    print(json.dumps({{"ok": True}}))
+else:
+    raise SystemExit(2)
+'''
+        (core_bin / "hc").write_text(fake_hc)
+        (core_bin / "hc").chmod(0o755)
+        core_wt = core_root / "wt"
+        core_wt.mkdir()
+        core_pkt = core_root / "packet.md"
+        core_pkt.write_text("# Packet\nOwner: implement\n")
+        core_map = core_root / "map.md"
+        core_map.write_text(GOOD_MAP)
+        _, core_ev = fixture_config(core_root)
+        core_reg = core_root / "registry-core-lane.md"
+        core_env = {k: v for k, v in os.environ.items() if not k.startswith("HERDR_")}
+        core_env.update({
+            "HOME": str(core_root),
+            "PATH": f"{core_bin}:{os.environ['PATH']}",
+            "HC_TERMINAL_ID": "t1",
+            "DP_WATCHER": "/usr/bin/true",
+            "TMPDIR": str(core_root),
+        })
+        core_res = subprocess.run([
+            sys.executable, str(HERE / "dispatch.py"),
+            "--evidence", str(core_ev), "--task", "backend", "--output-mode", "commit",
+            "--lane", "core-lane", "--work-item", "DD-901", "--title", "核心派发",
+            "--tab-prefix", "核心实施", "--worktree", str(core_wt), "--branch", "feat/core",
+            "--base", "deadbeef", "--packet", str(core_pkt), "--registry", str(core_reg),
+            "--map-registry", str(core_map),
+        ], capture_output=True, text=True, env=core_env)
+        core_row, _ = lane_registry.read(core_reg, "core-lane") if core_reg.exists() else ({}, None)
+        core_meta = core_row.get("herdr") or {}
+        if isinstance(core_meta, str):
+            core_meta = json.loads(core_meta)
+        if (core_res.returncode != 0 or core_row.get("state") != "running"
+                or core_meta.get("backend") != "core" or core_meta.get("pane_id") != "t8"
+                or core_meta.get("workspace_id") != "epic-dd-900"):
+            failures.append(f"core backend dispatch failed: rc={core_res.returncode} out={core_res.stdout} err={core_res.stderr} row={core_row}")
+
     for failure in failures:
         print(f"FAIL {failure}")
     print("dispatch_check: " + ("fail" if failures else "pass"))

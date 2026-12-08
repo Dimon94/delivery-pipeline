@@ -9,9 +9,20 @@
 # Driver：driver_run.py 退出 0（wait 或程序已执行完）不唤醒；退出 10 带 Action 唤醒；出错回落旧 WAKE。
 set -u
 PANE="$1"; COORD="$2"; LANE_ID="$3"; LABEL="$4"; TIMEOUT_H="${5:-2}"
-export HERDR_ENV=1
+BACKEND="${LANE_WATCH_BACKEND:-tui}"
+if [ "$BACKEND" != "core" ]; then
+  export HERDR_ENV=1
+fi
 DEADLINE=$(( $(date +%s) + TIMEOUT_H*3600 ))
 DRIVER_RUN="${DP_DRIVER_RUN:-$(dirname "$0")/driver_run.py}"
+
+wake_coord() {
+  if [ "$BACKEND" = "core" ]; then
+    hc send "$COORD" "$1" >/dev/null 2>&1
+  else
+    herdr agent prompt "$COORD" "$1" >/dev/null 2>&1
+  fi
+}
 
 # 终态行交给 Driver；返回 0 表示已处理（静默或已带 Action 唤醒），非 0 表示走旧 WAKE。
 driver_wake() {
@@ -19,8 +30,8 @@ driver_wake() {
   ACTION=$(python3 "$DRIVER_RUN" watch "$LANE_WATCH_MAP_DIR" "$1" 2>/dev/null); RC=$?
   case "$RC" in
     0) return 0 ;;
-    10) herdr agent prompt "$COORD" "WAKE: Driver Action（$LABEL 终态已记录）：$ACTION 。执行该 Action 后用 driver.py record 交回回执，再调 driver_run.py run。" >/dev/null 2>&1; return 0 ;;
-    *) herdr agent prompt "$COORD" "WAKE: Driver 未完成回收。检查 map $LANE_WATCH_MAP_DIR 与错误 $ACTION 后重跑 driver_run.py run。" >/dev/null 2>&1; return 0 ;;
+    10) wake_coord "WAKE: Driver Action（$LABEL 终态已记录）：$ACTION 。执行该 Action 后用 driver.py record 交回回执，再调 driver_run.py run。"; return 0 ;;
+    *) wake_coord "WAKE: Driver 未完成回收。检查 map $LANE_WATCH_MAP_DIR 与错误 $ACTION 后重跑 driver_run.py run。"; return 0 ;;
   esac
 }
 # 可视通道 LANE_DONE 增量检测基线（空 = 首轮建档）：watcher 重挂时屏上可能残留
@@ -32,20 +43,32 @@ BLOCKED_NOTIFIED=0
 
 while [ "$(date +%s)" -lt "$DEADLINE" ]; do
   # jsonl 主通道（map#765 实证：屏扫只取可视区，LANE_DONE 滚出后 100% 错过；session jsonl 是 ground truth）
-  # 同一次 pane get 同时读取 agent_status，捕捉 worker 进入 blocked 等待回应的边沿事件。
-  PANE_INFO=$(herdr pane get "$PANE" 2>/dev/null | python3 -c 'import json,sys
+  # 同一次读取 agent_status，捕捉 worker 进入 blocked 等待回应的边沿事件。
+  if [ "$BACKEND" = "core" ]; then
+    PANE_INFO=$(hc get --json "$PANE" 2>/dev/null | python3 -c 'import json,sys
+try:
+    t=json.load(sys.stdin)
+except Exception:
+    t={}
+print("")
+print((t.get("status") or {}).get("state",""))' 2>/dev/null || true)
+    READ_HINT="hc read $PANE"
+  else
+    PANE_INFO=$(herdr pane get "$PANE" 2>/dev/null | python3 -c 'import json,sys
 try:
     p=json.load(sys.stdin).get("result",{}).get("pane",{})
 except Exception:
     p={}
 print(p.get("agent_session",{}).get("value",""))
 print(p.get("agent_status",""))' 2>/dev/null || true)
+    READ_HINT="herdr agent read $PANE"
+  fi
   JSONL=$(printf '%s\n' "$PANE_INFO" | sed -n '1p')
   AGENT_STATUS=$(printf '%s\n' "$PANE_INFO" | sed -n '2p')
   if [ "$AGENT_STATUS" = "blocked" ]; then
     if [ "$BLOCKED_NOTIFIED" -eq 0 ]; then
       BLOCKED_NOTIFIED=1
-      herdr agent prompt "$COORD" "WAKE_BLOCKED: $LABEL (pane $PANE, lane $LANE_ID) 进入 blocked 状态，正在等待审批或提问回应。请用 herdr agent read $PANE 检查后按规则回应或上报；本 watcher 继续监听终态 LANE_DONE。" >/dev/null 2>&1
+      wake_coord "WAKE_BLOCKED: $LABEL (pane $PANE, lane $LANE_ID) 进入 blocked 状态，正在等待审批或提问回应。请用 $READ_HINT 检查后按规则回应或上报；本 watcher 继续监听终态 LANE_DONE。"
     fi
   else
     BLOCKED_NOTIFIED=0
@@ -92,12 +115,16 @@ for line in open(sys.argv[1]):
     if [ "$DONE_NOW" -gt "$DONE_LAST" ]; then
       echo "$DONE_NOW" > "$DONE_COUNT_FILE"
       driver_wake "$(printf '%s\n' "$MARKERS" | tail -1)" && exit 0
-      herdr agent prompt "$COORD" "WAKE: $LABEL 已完成(session jsonl 实证 LANE_DONE $LANE_ID 新增)。按 delivery-pipeline terminal fan-in:把 lane $LANE_ID 交给 integration lane(merger)收口;merger 自身终态则重算 ready frontier 并派发下一批。" >/dev/null 2>&1
+      wake_coord "WAKE: $LABEL 已完成(session jsonl 实证 LANE_DONE $LANE_ID 新增)。按 delivery-pipeline terminal fan-in:把 lane $LANE_ID 交给 integration lane(merger)收口;merger 自身终态则重算 ready frontier 并派发下一批。"
       exit 0
     fi
   fi
   # --source visible 只取当前屏幕，避免匹配到已滚动走的历史回显（packet 指令文本本身含 LANE_DONE 字样，曾致两次误报）
-  OUT=$(herdr pane read "$PANE" --source visible 2>/dev/null || true)
+  if [ "$BACKEND" = "core" ]; then
+    OUT=$(hc read --lines 60 "$PANE" 2>/dev/null || true)
+  else
+    OUT=$(herdr pane read "$PANE" --source visible 2>/dev/null || true)
+  fi
   # 行首锚定匹配单行标记，防止 worker 计划/回显文本中的子串误报（曾致 false-positive WAKE）；
   # 放行 Codex (`• `) 与 Claude (`⏺ `) 行首圆点前缀，并在送入 driver_wake 前剥除。
   # 增量检测：首轮轮询只建档不唤醒（重挂时屏上陈旧标记不算新）；之后数量增加才唤醒。
@@ -108,17 +135,27 @@ for line in open(sys.argv[1]):
     VISIBLE_DONE_LAST=$VISIBLE_DONE_NOW
   elif [ "$VISIBLE_DONE_NOW" -gt "$VISIBLE_DONE_LAST" ]; then
     driver_wake "$(printf '%s\n' "$OUT" | grep -E "$VISIBLE_DONE_RE" | tail -1 | sed -E 's/^[[:space:]]*((•|⏺)[[:space:]]+)?//')" && exit 0
-    herdr agent prompt "$COORD" "WAKE: $LABEL 已完成(pane $PANE 输出新增 LANE_DONE $LANE_ID 标记)。按 delivery-pipeline terminal fan-in:把 lane $LANE_ID 交给 integration lane(merger)收口;merger 自身终态则重算 ready frontier 并派发下一批。" >/dev/null 2>&1
+    wake_coord "WAKE: $LABEL 已完成(pane $PANE 输出新增 LANE_DONE $LANE_ID 标记)。按 delivery-pipeline terminal fan-in:把 lane $LANE_ID 交给 integration lane(merger)收口;merger 自身终态则重算 ready frontier 并派发下一批。"
     exit 0
   fi
   VISIBLE_DONE_LAST=$VISIBLE_DONE_NOW
   # pane 消失(异常关闭)也唤醒 coordinator 处理
-  if ! herdr pane get "$PANE" >/dev/null 2>&1; then
-    herdr agent prompt "$COORD" "WAKE: $LABEL 的 pane $PANE 已消失(异常)。请检查 registry 中 lane $LANE_ID 的 worktree/commit/dirty 证据并按 fan-in 或 blocked 处理。" >/dev/null 2>&1
+  if [ "$BACKEND" = "core" ]; then
+    CORE_STATE=$(hc get --json "$PANE" 2>/dev/null | python3 -c 'import json,sys
+try:
+    print(json.load(sys.stdin).get("state",""))
+except Exception:
+    print("")' 2>/dev/null || true)
+    if [ "$CORE_STATE" != "live" ]; then
+      wake_coord "WAKE: $LABEL 的 pane $PANE 已消失(异常)。请检查 registry 中 lane $LANE_ID 的 worktree/commit/dirty 证据并按 fan-in 或 blocked 处理。"
+      exit 0
+    fi
+  elif ! herdr pane get "$PANE" >/dev/null 2>&1; then
+    wake_coord "WAKE: $LABEL 的 pane $PANE 已消失(异常)。请检查 registry 中 lane $LANE_ID 的 worktree/commit/dirty 证据并按 fan-in 或 blocked 处理。"
     exit 0
   fi
   sleep 20
 done
 # timeout: wake coordinator to check manually
-herdr agent prompt "$COORD" "WAKE: $LABEL watcher 超时(${TIMEOUT_H}h 未见 LANE_DONE $LANE_ID)。请人工检查 pane $PANE 与 registry 中 lane $LANE_ID 的状态。" >/dev/null 2>&1
+wake_coord "WAKE: $LABEL watcher 超时(${TIMEOUT_H}h 未见 LANE_DONE $LANE_ID)。请人工检查 pane $PANE 与 registry 中 lane $LANE_ID 的状态。"
 exit 1

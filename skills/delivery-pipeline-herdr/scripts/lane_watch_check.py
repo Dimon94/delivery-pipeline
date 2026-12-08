@@ -275,6 +275,54 @@ def case_blocked_wakes_once_then_resumes_for_done(root: Path):
     print('lane watcher: pass (blocked wakes once on edge, then catches LANE_DONE)')
 
 
+def case_core_blocked_and_done_via_hc(root: Path):
+    """Core 后端下 lane-watch.sh 走 hc get / hc read / hc send：blocked 边沿只叫一次，随后捕获 LANE_DONE。"""
+    fake_hc = f'''#!{sys.executable}
+import json, sys
+from pathlib import Path
+root = Path(__file__).parent
+args = sys.argv[1:]
+cmd = args[0]
+if cmd == 'read':
+    count = int((root / 'count').read_text())
+    frames = json.loads((root / 'frames.json').read_text())
+    (root / 'count').write_text(str(count + 1))
+    print(frames[min(count, len(frames) - 1)])
+elif cmd == 'get':
+    count = int((root / 'count').read_text())
+    statuses = json.loads((root / 'statuses.json').read_text())
+    st = statuses[min(count, len(statuses) - 1)]
+    print(json.dumps({{'address': 't7', 'state': 'live', 'status': {{'state': st}}}}))
+elif cmd == 'send':
+    assert args[1] == 'coordinator'
+    with (root / 'prompts.jsonl').open('a') as stream:
+        stream.write(json.dumps([int((root / 'count').read_text()), args[2]]) + '\\n')
+else:
+    raise SystemExit(2)
+'''
+    (root / 'frames.json').write_text(json.dumps(['running', 'approve?', 'approve?', 'resumed', 'LANE_DONE lane']))
+    (root / 'statuses.json').write_text(json.dumps(['working', 'blocked', 'blocked', 'working', 'done']))
+    (root / 'count').write_text('0')
+    (root / 'hc').write_text(fake_hc)
+    (root / 'sleep').write_text('#!/bin/sh\nexit 0\n')
+    for name in ('hc', 'sleep'):
+        (root / name).chmod(0o755)
+    env = {
+        **os.environ,
+        'PATH': f'{root}:{os.environ["PATH"]}',
+        'LANE_WATCH_BACKEND': 'core',
+        'LANE_WATCH_STATE_DIR': str(root),
+    }
+    result = subprocess.run(['bash', str(SCRIPT), 't7', 'coordinator', 'lane', 'CORE-1'],
+                            capture_output=True, text=True, env=env, timeout=10)
+    assert result.returncode == 0, (result.returncode, result.stderr)
+    prompts = prompts_of(root)
+    assert len(prompts) == 2, prompts
+    assert 'WAKE_BLOCKED:' in prompts[0][1] and 'hc read t7' in prompts[0][1], prompts[0]
+    assert 'terminal fan-in:' in prompts[1][1], prompts[1]
+    print('lane watcher: pass (core backend blocked edge + LANE_DONE via hc)')
+
+
 def main():
     with tempfile.TemporaryDirectory() as directory:
         base = Path(directory)
@@ -288,6 +336,7 @@ def main():
             case_review_repair_wakes,
             lambda root: case_review_repair_wakes(root, 'blocked'),
             case_blocked_wakes_once_then_resumes_for_done,
+            case_core_blocked_and_done_via_hc,
         )):
             root = base / f'case{i}'
             root.mkdir()

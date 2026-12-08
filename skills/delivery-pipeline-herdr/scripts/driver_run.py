@@ -126,12 +126,36 @@ def herdr_json(*args: str) -> dict:
     return json.loads(out.stdout)["result"]
 
 
+def hc_json(*args: str) -> dict | None:
+    out = subprocess.run(["hc", *args], capture_output=True, text=True)
+    if out.returncode != 0:
+        return None
+    return json.loads(out.stdout) if out.stdout.strip() else {}
+
+
+def release_core_pane(pane: str, name: str | None) -> str | None:
+    live = hc_json("get", "--json", pane)
+    if not live:
+        return None
+    holder = live.get("name")
+    if name and holder and holder != name:
+        return f"pane {pane} 已换成 [{holder!r}]，不是 {name}，保留现场"
+    if live.get("state") == "live":
+        killed = subprocess.run(["hc", "kill", "--json", pane], capture_output=True, text=True)
+        if killed.returncode != 0:
+            raise RuntimeError(f"hc kill {pane} 失败：{(killed.stderr or killed.stdout).strip()}")
+    subprocess.run(["hc", "rm", "--json", pane], capture_output=True, text=True)
+    return None
+
+
 def release_pane(row) -> str | None:
     """关闭 lane 自己的 pane。返回 None 表示已释放，否则返回不能关的原因。"""
     owner = json.loads(row.get("herdr") or "null")
     if not owner:
         return None  # 没经 Herdr 派发（HITL、旧 map）：没有 pane
     pane, name = owner.get("pane_id"), owner.get("agent_name")
+    if owner.get("backend") == "core":
+        return release_core_pane(pane, name)
     if pane not in {p["pane_id"] for p in herdr_json("pane", "list")["panes"]}:
         return None
     holders = {a["name"] for a in herdr_json("agent", "list")["agents"] if a["pane_id"] == pane}
