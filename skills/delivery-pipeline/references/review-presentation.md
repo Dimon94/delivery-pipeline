@@ -93,5 +93,7 @@ Pele 已知限制：
 ## 视觉与主题基线
 
 - `:root` 必须声明 `color-scheme: light dark;`。颜色、字体、圆角全部走宿主主题 CSS 变量（`--foreground`、`--muted-foreground`、`--card`、`--secondary`、`--border`、`--primary`、`--success`、`--warning`、`--destructive`、`--code-background`、`--radius`、`--font-sans`、`--font-mono`），附独立浏览器明暗回退；链接 `a` 显式走 `var(--primary, ...)`。缺 `color-scheme: light dark;` 而使用透明背景与 `@media (prefers-color-scheme: dark)` 时，独立浏览器与 T3 文件预览会在深色模式下画白底浅字，`render_present` 与“通过”回执都会拒收。
-- `html`、`body` 和最外层容器保持透明、无外框、无顶部横幅、无左右大留白，高度随内容；宽屏（约 728px+）与窄屏都不横向溢出，宽图在自身容器内横向滚动。用 headless Chrome 验证窄屏（500px）与深色模式（`--blink-settings=preferredColorScheme=0`）截图，确认无白底浅字与溢出。
+- `html`、`body` 保持透明、无外框、无顶部横幅，高度随内容；但最外层容器**不能贴边**，统一给居中限宽与自适应内边距（如 `max-width: 1040px; margin: 0 auto; padding: clamp(16px, 3vw, 28px) clamp(16px, 3.5vw, 32px) 48px`），兼顾独立浏览器、T3 文件预览与 `html_render`。
+- 参照 `show-me` 卡片分组：页头与 1–5 节各自包成独立卡片（`border-radius: 12px`，`padding: 16px–24px`，节间留白 ≥ `20px`），用空间而非横线分组。禁止在最外层容器设全局 `overflow-wrap: anywhere`（会把表格短列拆断，如 `PASS` 折行）；仅对 `code`/`pre` 断词，表头与结论列保持 `white-space: nowrap`。
+- 宽图（`viewBox` 宽度 > 1400 的横向流程图）不要强压到窄容器宽度，按比例保留可读字号（约 `viewBox` 宽度的 65–75%），在自身 `.diagram` 容器内横向滚动。用 headless Chrome 验证宽屏、窄屏（500px）与深色模式（`--blink-settings=preferredColorScheme=0`）截图，确认无白底浅字、无贴边、无横向溢出、无被压扁的文字。
 - 用真实标签、真实提交短 SHA 与真实数据；长路径与原始 JSON 折进次级 `<details>`。
