@@ -54,7 +54,7 @@ html:has(#delivery-pipeline-review-image-preview[open]) { overflow: hidden; }
 .dp-image-toolbar strong { overflow-wrap: anywhere; }
 .dp-image-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .dp-image-controls output { min-width: 4ch; text-align: center; font-variant-numeric: tabular-nums; }
-.dp-image-controls button {
+.dp-image-controls button, .dp-image-arrow {
   min-height: 36px;
   border: 1px solid color-mix(in srgb, CanvasText 24%, Canvas);
   border-radius: 6px;
@@ -64,8 +64,43 @@ html:has(#delivery-pipeline-review-image-preview[open]) { overflow: hidden; }
   font: inherit;
   cursor: pointer;
 }
-.dp-image-stage {
+.dp-image-controls button[aria-pressed="true"] {
+  background: color-mix(in srgb, CanvasText 16%, Canvas);
+}
+.dp-image-view { position: relative; }
+.dp-image-view:has(.dp-image-arrow:not([hidden])) { padding-inline: 46px; }
+.dp-image-arrow {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 36px;
+  padding: 0;
+  font-size: 20px;
+}
+.dp-image-arrow:first-child { left: 5px; }
+.dp-image-arrow:last-child { right: 5px; }
+.dp-image-arrow:disabled { opacity: .4; cursor: default; }
+.dp-image-panes {
+  display: grid;
+  grid-auto-rows: minmax(0, 1fr);
+  gap: 6px;
   height: 400px;
+}
+.dp-image-pane {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.dp-image-pane[hidden] { display: none; }
+.dp-image-pane-label {
+  padding: 3px 10px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.dp-image-stage {
+  flex: 1;
+  min-height: 0;
   background: color-mix(in srgb, CanvasText 6%, Canvas);
   overflow: auto;
   overflow-anchor: none;
@@ -96,142 +131,274 @@ html:has(#delivery-pipeline-review-image-preview[open]) { overflow: hidden; }
       <button type="button" data-zoom-in aria-label="放大">+</button>
       <button type="button" data-image-fit>适应窗口</button>
       <button type="button" data-image-original>原始尺寸</button>
+      <button type="button" data-image-compare aria-pressed="false" hidden>上下对比</button>
       <button type="button" data-image-close autofocus>关闭</button>
     </div>
   </div>
-  <div class="dp-image-stage" tabindex="0" aria-label="图片区域">
-    <div class="dp-image-canvas"><img alt="" draggable="false"></div>
+  <div class="dp-image-view">
+    <button type="button" class="dp-image-arrow" data-image-side="design" aria-label="查看设计图" hidden>←</button>
+    <div class="dp-image-panes">
+      <div class="dp-image-pane">
+        <div class="dp-image-pane-label" hidden></div>
+        <div class="dp-image-stage" tabindex="0" aria-label="图片区域">
+          <div class="dp-image-canvas"><img alt="" draggable="false"></div>
+        </div>
+      </div>
+    </div>
+    <button type="button" class="dp-image-arrow" data-image-side="actual" aria-label="查看实际截图" hidden>→</button>
   </div>
 </dialog>
 <script>
 (() => {
   const dialog = document.querySelector("#delivery-pipeline-review-image-preview");
+  const toolbar = dialog.querySelector(".dp-image-toolbar");
   const heading = dialog.querySelector("#dp-image-title");
-  const stage = dialog.querySelector(".dp-image-stage");
-  const original = stage.querySelector("img");
-  const canvas = stage.querySelector(".dp-image-canvas");
+  const viewport = dialog.querySelector(".dp-image-panes");
   const scaleLabel = dialog.querySelector("output");
-  const close = dialog.querySelector("[data-image-close]");
-  let opener = null;
+  const compare = dialog.querySelector("[data-image-compare]");
+  const arrows = [...dialog.querySelectorAll("[data-image-side]")];
+  const labels = {design: "设计图", actual: "实际截图"};
+
+  function readPane(element) {
+    return {
+      element,
+      label: element.querySelector(".dp-image-pane-label"),
+      stage: element.querySelector(".dp-image-stage"),
+      image: element.querySelector("img"),
+      canvas: element.querySelector(".dp-image-canvas"),
+    };
+  }
+
+  const primary = readPane(viewport.firstElementChild);
+  const secondary = readPane(primary.element.cloneNode(true));
+  secondary.element.hidden = true;
+  viewport.append(secondary.element);
+  const panes = [primary, secondary];
+  const mirrored = new WeakMap();
+  let selection = null;
   let zoom = "fit";
+  let pendingPan = null;
   let drag = null;
+
+  function visiblePanes() {
+    return selection?.comparing ? panes : [primary];
+  }
 
   function fitStage() {
     if (!dialog.open) return;
-    stage.style.height = Math.min(Math.floor(window.innerHeight * 0.72), 750) + "px";
+    const height = window.innerHeight;
+    const target = selection.comparing ? Math.min(height * .82, 900) : Math.min(height * .72, 750);
+    viewport.style.height = Math.max(1, Math.floor(Math.min(target, height - toolbar.offsetHeight - 20))) + "px";
     renderZoom();
   }
 
-  function fitScale() {
+  function fitScale({stage, image, canvas}) {
     const padding = getComputedStyle(canvas);
     const width = stage.clientWidth - parseFloat(padding.paddingLeft) - parseFloat(padding.paddingRight);
     const height = stage.offsetHeight - parseFloat(padding.paddingTop) - parseFloat(padding.paddingBottom);
-    return Math.min(1, Math.max(1, width) / original.naturalWidth, Math.max(1, height) / original.naturalHeight);
+    return Math.min(Math.max(1, width) / image.naturalWidth, Math.max(1, height) / image.naturalHeight);
   }
 
-  function currentScale() {
-    return zoom === "fit" ? fitScale() : zoom;
+  function fitZoom(visible) {
+    const ready = visible.filter(pane => pane.image.naturalWidth);
+    return Math.min(1, ...ready.map(fitScale));
   }
 
   function renderZoom() {
-    if (!original.naturalWidth) return;
-    const scale = currentScale();
-    original.style.width = original.naturalWidth * scale + "px";
+    const visible = visiblePanes();
+    const scale = zoom === "fit" ? fitZoom(visible) : zoom;
+    for (const {stage, image} of visible) {
+      if (!image.naturalWidth) continue;
+      image.style.width = image.naturalWidth * scale + "px";
+      stage.toggleAttribute("data-pannable", stage.scrollWidth > stage.clientWidth || stage.scrollHeight > stage.clientHeight);
+    }
     scaleLabel.value = Math.round(scale * 100) + "%";
-    stage.toggleAttribute("data-pannable", stage.scrollWidth > stage.clientWidth || stage.scrollHeight > stage.clientHeight);
+    if (pendingPan && visible.every(pane => pane.image.complete)) {
+      for (const pane of visible) setPan(pane, pendingPan);
+      pendingPan = null;
+    }
+  }
+
+  function readPan({stage}) {
+    return [
+      stage.scrollLeft / Math.max(1, stage.scrollWidth - stage.clientWidth),
+      stage.scrollTop / Math.max(1, stage.scrollHeight - stage.clientHeight),
+    ];
+  }
+
+  function setPan({stage}, [x, y]) {
+    stage.scrollTo(x * (stage.scrollWidth - stage.clientWidth), y * (stage.scrollHeight - stage.clientHeight));
+    mirrored.set(stage, [stage.scrollLeft, stage.scrollTop]);
+  }
+
+  function syncPan(pane) {
+    if (!selection?.comparing || pendingPan) return;
+    const {stage} = pane;
+    const last = mirrored.get(stage);
+    mirrored.delete(stage);
+    if (last?.[0] === stage.scrollLeft && last?.[1] === stage.scrollTop) return;
+    setPan(pane === primary ? secondary : primary, readPan(pane));
   }
 
   function resetZoom(next) {
     zoom = next;
+    pendingPan = [0, 0];
     renderZoom();
-    stage.scrollTo(0, 0);
   }
 
-  function zoomBy(factor, x, y) {
-    if (!original.naturalWidth) return;
-    const before = original.getBoundingClientRect();
+  function zoomBy(pane, factor, x, y) {
+    const {image, stage} = pane;
+    if (!image.naturalWidth) return;
+    const before = image.getBoundingClientRect();
     const stageBox = stage.getBoundingClientRect();
     x ??= stageBox.left + stage.clientWidth / 2;
     y ??= stageBox.top + stage.clientHeight / 2;
     const imageX = (x - before.left) / before.width;
     const imageY = (y - before.top) / before.height;
-    zoom = Math.min(4, Math.max(Math.min(0.1, fitScale()), currentScale() * factor));
+    const fit = fitZoom(visiblePanes());
+    zoom = Math.min(4, Math.max(Math.min(0.1, fit), (zoom === "fit" ? fit : zoom) * factor));
     renderZoom();
-    const after = original.getBoundingClientRect();
+    const after = image.getBoundingClientRect();
     stage.scrollBy(after.left + imageX * after.width - x, after.top + imageY * after.height - y);
   }
 
-  function startDrag(event) {
+  function startDrag(pane, event) {
+    const {image, stage} = pane;
     if (event.pointerType !== "mouse" || event.button !== 0 || !stage.hasAttribute("data-pannable")) return;
     event.preventDefault();
-    drag = {x: event.clientX + stage.scrollLeft, y: event.clientY + stage.scrollTop};
-    original.setPointerCapture(event.pointerId);
+    drag = {pane, x: event.clientX + stage.scrollLeft, y: event.clientY + stage.scrollTop};
+    image.setPointerCapture(event.pointerId);
     stage.setAttribute("data-dragging", "");
   }
 
   function endDrag() {
+    drag?.pane.stage.removeAttribute("data-dragging");
     drag = null;
-    stage.removeAttribute("data-dragging");
   }
 
-  function openImage(button, image, label) {
-    opener = button;
-    heading.textContent = label;
-    zoom = "fit";
-    original.src = image.currentSrc || image.src;
-    original.alt = image.alt;
-    dialog.showModal();
+  function bindPane(pane) {
+    const {stage, image} = pane;
+    image.addEventListener("load", renderZoom);
+    image.addEventListener("error", renderZoom);
+    stage.addEventListener("scroll", () => syncPan(pane));
+    stage.addEventListener("wheel", event => {
+      if (!event.deltaY) return;
+      event.preventDefault();
+      const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? stage.clientHeight : 1;
+      zoomBy(pane, Math.exp(-event.deltaY * unit / 600), event.clientX, event.clientY);
+    }, {passive: false});
+    image.addEventListener("pointerdown", event => startDrag(pane, event));
+    image.addEventListener("pointermove", event => {
+      if (drag?.pane === pane) stage.scrollTo(drag.x - event.clientX, drag.y - event.clientY);
+    });
+    image.addEventListener("lostpointercapture", endDrag);
+  }
+
+  function findPair(source) {
+    const figure = source.closest("figure[data-side]");
+    if (!figure?.closest("[data-design-compare]")) return null;
+    const row = figure.parentElement;
+    const design = row.querySelector(":scope > figure[data-side='design'] img");
+    const actual = row.querySelector(":scope > figure[data-side='actual'] img");
+    return design && actual && (source === design || source === actual) ? {design, actual} : null;
+  }
+
+  function setPaneImage(pane, source, label) {
+    const src = source.currentSrc || source.src;
+    if (pane.image.getAttribute("src") !== src) pane.image.src = src;
+    pane.image.alt = source.alt;
+    pane.label.textContent = label;
+    pane.label.hidden = !label;
+    pane.stage.setAttribute("aria-label", label || "图片区域");
+  }
+
+  function showSelection(pan) {
+    const {pair, side, source, comparing} = selection;
+    secondary.element.hidden = !comparing;
+    if (comparing) {
+      setPaneImage(primary, pair.design, labels.design);
+      setPaneImage(secondary, pair.actual, labels.actual);
+    } else {
+      setPaneImage(primary, source, "");
+    }
+    heading.textContent = comparing ? pair.design.alt.replace(/^设计[：:]\s*/, "") || "截图对比" : describe(source);
+    compare.setAttribute("aria-pressed", String(comparing));
+    compare.hidden = !pair;
+    for (const arrow of arrows) {
+      arrow.hidden = !pair;
+      arrow.disabled = !comparing && arrow.dataset.imageSide === side;
+    }
+    pendingPan = pan;
     fitStage();
-    stage.scrollTo(0, 0);
+  }
+
+  function selectSide(side) {
+    if (!selection?.pair || (!selection.comparing && selection.side === side)) return;
+    const pan = readPan(primary);
+    selection = {...selection, side, source: selection.pair[side], comparing: false};
+    showSelection(pan);
+  }
+
+  function openImage(opener, source) {
+    const pair = findPair(source);
+    const side = pair && (source === pair.design ? "design" : "actual");
+    selection = {opener, source, pair, side, comparing: false};
+    zoom = "fit";
+    dialog.showModal();
+    showSelection([0, 0]);
+  }
+
+  function describe(image) {
+    return image.alt || image.closest("figure")?.querySelector("figcaption")?.textContent.trim() || "图片";
   }
 
   function addTrigger(image) {
-    const label = image.alt || image.closest("figure")?.querySelector("figcaption")?.textContent.trim() || "图片";
     const target = image.closest("picture") || image;
     const button = document.createElement("button");
     const hint = document.createElement("span");
     button.type = "button";
     button.className = "dp-image-trigger";
     button.setAttribute("aria-haspopup", "dialog");
-    button.setAttribute("aria-label", "放大查看 " + label);
+    button.setAttribute("aria-label", "放大查看 " + describe(image));
     hint.textContent = "放大";
     hint.setAttribute("aria-hidden", "true");
     target.before(button);
     button.append(target, hint);
-    button.addEventListener("click", () => openImage(button, image, label));
+    button.addEventListener("click", () => openImage(button, image));
   }
 
   for (const image of Array.from(document.images)) {
     if (!image.closest("a, button, dialog, [role='button']") && !image.useMap) addTrigger(image);
   }
-
+  for (const pane of panes) bindPane(pane);
+  for (const arrow of arrows) arrow.addEventListener("click", () => selectSide(arrow.dataset.imageSide));
   window.addEventListener("resize", fitStage);
-  original.addEventListener("load", renderZoom);
+  compare.addEventListener("click", () => {
+    selection.comparing = !selection.comparing;
+    showSelection(readPan(primary));
+  });
+  dialog.addEventListener("keydown", event => {
+    if (!selection?.pair || event.altKey || event.ctrlKey || event.metaKey) return;
+    const side = {ArrowLeft: "design", ArrowRight: "actual"}[event.key];
+    if (!side) return;
+    event.preventDefault();
+    selectSide(side);
+  });
   dialog.querySelector("[data-image-fit]").addEventListener("click", () => resetZoom("fit"));
   dialog.querySelector("[data-image-original]").addEventListener("click", () => resetZoom(1));
-  dialog.querySelector("[data-zoom-in]").addEventListener("click", () => zoomBy(1.2));
-  dialog.querySelector("[data-zoom-out]").addEventListener("click", () => zoomBy(1 / 1.2));
-  stage.addEventListener("wheel", event => {
-    if (!event.deltaY) return;
-    event.preventDefault();
-    const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? stage.clientHeight : 1;
-    zoomBy(Math.exp(-event.deltaY * unit / 600), event.clientX, event.clientY);
-  }, {passive: false});
-  original.addEventListener("pointerdown", startDrag);
-  original.addEventListener("pointermove", event => {
-    if (drag) stage.scrollTo(drag.x - event.clientX, drag.y - event.clientY);
-  });
-  original.addEventListener("lostpointercapture", endDrag);
-  close.addEventListener("click", () => dialog.close());
+  dialog.querySelector("[data-zoom-in]").addEventListener("click", () => zoomBy(primary, 1.2));
+  dialog.querySelector("[data-zoom-out]").addEventListener("click", () => zoomBy(primary, 1 / 1.2));
+  dialog.querySelector("[data-image-close]").addEventListener("click", () => dialog.close());
   dialog.addEventListener("click", event => {
     if (event.target === dialog) dialog.close();
   });
   dialog.addEventListener("close", () => {
     if (dialog.open) return;
-    opener?.focus({preventScroll: true});
-    opener = null;
+    selection?.opener.focus({preventScroll: true});
+    selection = null;
+    pendingPan = null;
     endDrag();
-    original.removeAttribute("src");
+    for (const pane of panes) pane.image.removeAttribute("src");
   });
 })();
 </script>

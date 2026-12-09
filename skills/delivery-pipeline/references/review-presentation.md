@@ -52,6 +52,7 @@ Pele 已知限制：
 - 审查结论是 FIX 但修复已按 ADR 关闭时，徽标照写 FIX，下方逐条列出关闭依据（修复提交、红绿证据）。
 - UI 改动放真实对比截图，用 base64 内嵌；缺 Before 截图就只放 After，注明 Before `Unknown`。
 - 截图用普通 `<img>`，提供说明用途的 `alt`。Driver 在 `render_present` 回执中为正文图片统一装配[图片预览](../scripts/merge_review_image_preview.html)。点击截图打开预览，滚轮按指针位置缩放，也可以点「−」和「+」。放大后按住图片拖动，随时可切回适应窗口或原始尺寸。关闭后回到截图。缺图格保留文字说明。
+- 同一行有设计图和实际截图时，可点画面两侧箭头或按键盘 ←／→ 切换。「上下对比」把设计图放上方、实际截图放下方，联动缩放和拖动。
 
 ### 3. 设计对照：设计与实际（`args.design_compare` 为 true 时必做）
 
@@ -68,7 +69,7 @@ Pele 已知限制：
 - 每个界面状态或改动项一行：左设计、右实际，同尺寸并排，窄屏上下叠放。图题写改动项 id 或状态名，以及取图来源（锁定版 v<N>、Figma 帧名等）。
 - 每行标一个结论：`match`、`deviation`、`missing` 或 `extra`，口径与 code-review Spec 轴一致。偏差处在实际图上加编号角标，同号条目进 Merge Danger。
 - 截图用 base64 内嵌。设计侧找不到时，设计格写 `Unknown` 和已查过的来源；应用跑不起来时，实际格写 `Unknown`，并把它记成验证缺口。
-- 机器标记：整节包在 `<section data-design-compare>` 里，设计格用 `<figure data-side="design">`，实际格用 `<figure data-side="actual">`。缺这三个标记时，Driver 拒收“通过”。
+- 机器标记：整节包在 `<section data-design-compare>` 里，设计格用 `<figure data-side="design">`，实际格用 `<figure data-side="actual">`。同一项的两个 `figure` 直接放进同一个行容器。缺这三个标记时，Driver 拒收“通过”。
 
 ### 4. Merge Danger：合入危险
 
