@@ -1,0 +1,155 @@
+<!-- delivery-pipeline:image-preview:start -->
+<style>
+.dp-image-trigger {
+  position: relative;
+  display: block;
+  width: fit-content;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  cursor: zoom-in;
+}
+.dp-image-trigger:has(img[loading="lazy"]) { width: 100%; }
+.dp-image-trigger img { display: block; max-width: 100%; }
+.dp-image-trigger:focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
+.dp-image-trigger span {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: Canvas;
+  color: CanvasText;
+  box-shadow: 0 1px 5px #0004;
+  font: 12px/1.5 system-ui, sans-serif;
+  white-space: nowrap;
+}
+html:has(#delivery-pipeline-review-image-preview) { scrollbar-gutter: stable; }
+html:has(#delivery-pipeline-review-image-preview[open]) { overflow: hidden; }
+#delivery-pipeline-review-image-preview {
+  box-sizing: border-box;
+  width: min(1100px, calc(100% - 24px));
+  max-width: none;
+  max-height: calc(100% - 16px);
+  margin: auto;
+  padding: 0;
+  border: 1px solid color-mix(in srgb, CanvasText 24%, Canvas);
+  border-radius: 12px;
+  background: Canvas;
+  color: CanvasText;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+#delivery-pipeline-review-image-preview::backdrop { background: #000b; }
+.dp-image-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 12px;
+}
+.dp-image-toolbar strong { overflow-wrap: anywhere; }
+.dp-image-controls { display: flex; gap: 8px; }
+.dp-image-controls button {
+  min-height: 36px;
+  border: 1px solid color-mix(in srgb, CanvasText 24%, Canvas);
+  border-radius: 6px;
+  padding: 4px 10px;
+  background: Canvas;
+  color: CanvasText;
+  font: inherit;
+  cursor: pointer;
+}
+.dp-image-stage {
+  box-sizing: border-box;
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  place-items: center;
+  height: 400px;
+  padding: 10px;
+  background: color-mix(in srgb, CanvasText 6%, Canvas);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.dp-image-stage img { width: auto; height: auto; max-width: 100%; max-height: 100%; object-fit: contain; }
+.dp-image-stage[data-size="original"] { display: block; }
+.dp-image-stage[data-size="original"] img { display: block; max-width: none; max-height: none; }
+</style>
+<dialog id="delivery-pipeline-review-image-preview" aria-labelledby="dp-image-title">
+  <div class="dp-image-toolbar">
+    <strong id="dp-image-title">图片预览</strong>
+    <div class="dp-image-controls">
+      <button type="button" data-image-size>原始尺寸</button>
+      <button type="button" data-image-close autofocus>关闭</button>
+    </div>
+  </div>
+  <div class="dp-image-stage" tabindex="0" aria-label="图片区域"><img alt=""></div>
+</dialog>
+<script>
+(() => {
+  const dialog = document.querySelector("#delivery-pipeline-review-image-preview");
+  const heading = dialog.querySelector("#dp-image-title");
+  const stage = dialog.querySelector(".dp-image-stage");
+  const original = stage.querySelector("img");
+  const size = dialog.querySelector("[data-image-size]");
+  const close = dialog.querySelector("[data-image-close]");
+  let opener = null;
+
+  function fitStage() {
+    stage.style.height = Math.min(Math.floor(window.innerHeight * 0.72), 750) + "px";
+  }
+
+  function setSize(mode) {
+    stage.dataset.size = mode;
+    size.textContent = mode === "original" ? "适应窗口" : "原始尺寸";
+    stage.scrollTo(0, 0);
+  }
+
+  function openImage(button, image, label) {
+    opener = button;
+    heading.textContent = label;
+    original.src = image.currentSrc || image.src;
+    original.alt = image.alt;
+    fitStage();
+    dialog.showModal();
+    setSize("fit");
+  }
+
+  function addTrigger(image) {
+    const label = image.alt || image.closest("figure")?.querySelector("figcaption")?.textContent.trim() || "图片";
+    const target = image.closest("picture") || image;
+    const button = document.createElement("button");
+    const hint = document.createElement("span");
+    button.type = "button";
+    button.className = "dp-image-trigger";
+    button.setAttribute("aria-haspopup", "dialog");
+    button.setAttribute("aria-label", "放大查看 " + label);
+    hint.textContent = "放大";
+    hint.setAttribute("aria-hidden", "true");
+    target.before(button);
+    button.append(target, hint);
+    button.addEventListener("click", () => openImage(button, image, label));
+  }
+
+  for (const image of Array.from(document.images)) {
+    if (!image.closest("a, button, dialog, [role='button']") && !image.useMap) addTrigger(image);
+  }
+
+  window.addEventListener("resize", fitStage);
+  size.addEventListener("click", () => setSize(stage.dataset.size === "original" ? "fit" : "original"));
+  close.addEventListener("click", () => dialog.close());
+  dialog.addEventListener("click", event => {
+    if (event.target === dialog) dialog.close();
+  });
+  dialog.addEventListener("close", () => {
+    if (dialog.open) return;
+    opener?.focus({preventScroll: true});
+    opener = null;
+    original.removeAttribute("src");
+  });
+})();
+</script>
+<!-- delivery-pipeline:image-preview:end -->

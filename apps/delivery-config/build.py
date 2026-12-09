@@ -201,7 +201,7 @@ def copy_resources(resources):
     board = skills / 'delivery-pipeline/scripts'
     # 快照读取 lane_graph、issue_status 与 Driver，后三个模块是 Driver 的直接依赖。
     for name in ('board_snapshot.py', 'lane_graph.py', 'issue_status.py', 'driver.py',
-                 'closeout.py', 'brief_delivery.py', 'review_html.py'):
+                 'closeout.py', 'brief_delivery.py', 'review_html.py', 'merge_review_image_preview.html'):
         shutil.copy2(board / name, resources / name)
     probes = resources / 'board_probes'
     probes.mkdir(exist_ok=True)

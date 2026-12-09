@@ -10,7 +10,7 @@
 
 `board_snapshot.py self-test` 用临时 lanes 根运行命令，并校验这里的静态样本和注入探针后的执行状态。
 
-`board_snapshot.py` 与现有 `model_config.py` 同放在 `Contents/Resources/`，同级保留依赖 `driver.py`、`issue_status.py`、`lane_graph.py`、`closeout.py`、`brief_delivery.py` 和 `review_html.py`。源码命令从同级 skill 树的 `scripts/board_probe.py` 加载探针，包内命令从 `Contents/Resources/board_probes/` 加载。探针模块通过 `register(probes)` 登记其前缀。
+`board_snapshot.py` 与现有 `model_config.py` 同放在 `Contents/Resources/`，同级保留依赖 `driver.py`、`issue_status.py`、`lane_graph.py`、`closeout.py`、`brief_delivery.py`、`review_html.py` 和审核页图片预览资源 `merge_review_image_preview.html`。源码命令从同级 skill 树的 `scripts/board_probe.py` 加载探针，包内命令从 `Contents/Resources/board_probes/` 加载。探针模块通过 `register(probes)` 登记其前缀。
 
 ## DD-668 场景验收分工
 

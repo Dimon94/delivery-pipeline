@@ -21,7 +21,7 @@ disable-model-invocation: true
    - `handoff_epic`：按 [Epic 调度](references/epic-scheduling.md) 接管 `args.epic`，使用原 Epic 认领入口。回执附 Epic 恢复坐标 `artifact`，结束原单 MMF map。
    - `prepare_contract` 与带合同的 `dispatch`、“合同违约”的 `judge`：按 `references/brief-dispatch.md` §单票合同。
    - `dispatch` / `prepare_map`：按所属壳 dispatch 合同落位；packet 用 `references/lane-registry.md` §轻量交接。
-   - `render_present` / `ask_human`：Merge Review 只呈现 `show-me-merge-review.html`。页缺失、更旧或缺少共用主题时是 `render_present`：按 `references/review-presentation.md` 写到 `args.html` 再 record，然后重新 run；就绪后是 `ask_human`，只打开 `args.html`。`args.baseline` 不呈现。Plan Review 仍呈现 `args.html`。HITL 一次问完，原文作回执。
+   - `render_present` / `ask_human`：Merge Review 只呈现 `show-me-merge-review.html`。按 `references/review-presentation.md` 准备 `args.html`。Driver 在 record 时装配图片预览，再重新 run。就绪后是 `ask_human`，只打开 `args.html`。`args.baseline` 不呈现。Plan Review 仍呈现 `args.html`。HITL 一次问完，原文作回执。
    - `judge`：轻判断当场从 `options` 选一项并附证据坐标；重判断（验收诊断、重拆、review 修复）派成 lane。
      只在 judge 时按 `args.kind` 读取 `references/execution-worktree-integration.md`、`references/frontier-lanes.md`
      或 `references/gate-state-machine.md` 对应章节。自动重拆回执附 `decision`，格式同计划 owner。

@@ -37,6 +37,31 @@ html, body {
 a { color: var(--review-link); }
 </style>"""
 
+MERGE_REVIEW_IMAGE_PREVIEW = Path(__file__).with_name("merge_review_image_preview.html").read_text(encoding="utf-8").strip()
+_IMAGE_TAG = re.compile(r"<img(?=[\s/>])", re.IGNORECASE)
+_IMAGE_PREVIEW_BLOCK = re.compile(
+    r"<!-- delivery-pipeline:image-preview:start -->.*?<!-- delivery-pipeline:image-preview:end -->",
+    re.DOTALL,
+)
+_BODY_END = re.compile(r"</body\s*>", re.IGNORECASE)
+
+
+def merge_review_images_ready(page: str) -> bool:
+    return MERGE_REVIEW_IMAGE_PREVIEW in page or not _IMAGE_TAG.search(page)
+
+
+def with_merge_review_image_preview(page: str) -> str:
+    """在有图的审核页装配共用预览，重复装配保留同一份。"""
+    if merge_review_images_ready(page):
+        return page
+    previous = _IMAGE_PREVIEW_BLOCK.search(page)
+    if previous:
+        return page[:previous.start()] + MERGE_REVIEW_IMAGE_PREVIEW + page[previous.end():]
+    body_end = _BODY_END.search(page)
+    where = body_end.start() if body_end else len(page)
+    return page[:where] + "\n" + MERGE_REVIEW_IMAGE_PREVIEW + "\n" + page[where:]
+
+
 CSS = """\
 :root {
   color-scheme: light dark;

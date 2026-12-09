@@ -8,7 +8,7 @@ Merge Review 的事实基线是 `args.baseline`（`merge-review.html`）。Plan 
 
 ## Merge Review：画变更图
 
-给人看的只有同目录的 `show-me-merge-review.html`。`ask_human` 的 `args.html` 就是这个路径。该页缺失、旧于 `args.baseline` 或缺少[共用主题](#视觉与主题基线)时，`run` 返回 `render_present`：把最新审核页写到 `args.html`，同名旧页直接覆盖，再 `record` 这个 id，然后重新 `run`。提交 `render_present` 回执和回复「通过」时，Driver 都检查审核页是否就绪。审核页保留 `args.baseline` 的全部事实结论（验收证据、风险、偏差、计划对照、回复指令），数字照抄，缺失写 `Unknown`。
+给人看的只有同目录的 `show-me-merge-review.html`。`ask_human` 的 `args.html` 就是这个路径。该页缺失、旧于 `args.baseline` 或缺少[共用主题](#视觉与主题基线)时，`run` 返回 `render_present`。把最新审核页写到 `args.html`，同名旧页直接覆盖，再 `record` 这个 id，然后重新 `run`。如果最新页只缺图片预览，直接 `record`，Driver 会装配并保存。回复「通过」时，Driver 检查审核页是否就绪。审核页保留 `args.baseline` 的全部事实结论（验收证据、风险、偏差、计划对照、回复指令），数字照抄，缺失写 `Unknown`。
 
 Merge Review 可回复「通过」或在开头写「通过」并附说明，例如「通过，保留原行为」。Driver 对两种回复执行同样的审核页校验。含否定、阻断条件或暂停要求的回复保留在当前评审门。
 
@@ -51,6 +51,7 @@ Pele 已知限制：
 - 整体检查跑的 HEAD 不是待合入 HEAD 时，写明两个 SHA，并把未重跑的提交记成验证缺口。
 - 审查结论是 FIX 但修复已按 ADR 关闭时，徽标照写 FIX，下方逐条列出关闭依据（修复提交、红绿证据）。
 - UI 改动放真实对比截图，用 base64 内嵌；缺 Before 截图就只放 After，注明 Before `Unknown`。
+- 截图用普通 `<img>`，提供说明用途的 `alt`。Driver 在 `render_present` 回执中为正文图片统一装配[图片预览](../scripts/merge_review_image_preview.html)。点击截图可在当前页看完整画面和原始尺寸。关闭后回到截图。缺图格保留文字说明。
 
 ### 3. 设计对照：设计与实际（`args.design_compare` 为 true 时必做）
 

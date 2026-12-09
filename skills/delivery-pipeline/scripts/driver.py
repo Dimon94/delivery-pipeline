@@ -906,12 +906,19 @@ def mark_seen(map_dir: Path) -> None:
         write_json(map_dir / DRIVER_FILE, dict(d, integration_seen=head))
 
 
+def write_text(path: Path, text: str) -> None:
+    fd, name = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as h:
+            h.write(text)
+        os.replace(name, path)
+    finally:
+        Path(name).unlink(missing_ok=True)
+
+
 def write_json(path: Path, value: dict) -> None:
     text = json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
-    fd, name = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".")
-    with os.fdopen(fd, "w") as h:
-        h.write(text)
-    os.replace(name, path)
+    write_text(path, text)
     if path.read_text() != text:
         raise ValueError("driver.json readback 不一致")
 
@@ -934,8 +941,8 @@ def touches_ui(plan) -> bool:
     return any(t.get("task") in UI_TASKS for t in plan.get("tickets", []))
 
 
-def fresh_show_me(baseline: str | None) -> str | None:
-    """审核页不旧于事实基线且内联共用主题时，返回审核页路径。"""
+def fresh_show_me(baseline: str | None, *, require_image_preview=False) -> str | None:
+    """返回新鲜且有共用主题的审核页。当前评审还校验有图页的预览。"""
     if not baseline:
         return None
     base = Path(baseline)
@@ -946,7 +953,11 @@ def fresh_show_me(baseline: str | None) -> str | None:
         text = page.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return None
-    return str(page) if review_html.MERGE_REVIEW_THEME in text else None
+    if review_html.MERGE_REVIEW_THEME not in text:
+        return None
+    if require_image_preview and not review_html.merge_review_images_ready(text):
+        return None
+    return str(page)
 
 
 def hold_stale_merge_review(action: dict) -> dict:
@@ -955,7 +966,7 @@ def hold_stale_merge_review(action: dict) -> dict:
     if action.get("action") != "ask_human" or args.get("kind") != "merge-review":
         return action
     baseline = args.get("baseline") or args.get("html")
-    if not baseline or fresh_show_me(baseline):
+    if not baseline or fresh_show_me(baseline, require_image_preview=True):
         return action
     sha = action["id"].rsplit(":", 1)[-1]
     return act("render_present", f"present:merge:{sha}", baseline=baseline,
@@ -965,10 +976,10 @@ def hold_stale_merge_review(action: dict) -> dict:
 
 def require_show_me(baseline, design_compare=False) -> None:
     """Merge Review 通过前，确认审核页就绪并保留所需的设计对照。"""
-    page = fresh_show_me(baseline)
+    page = fresh_show_me(baseline, require_image_preview=True)
     if page is None:
         expected = Path(baseline).with_name(SHOW_ME_MERGE_REVIEW) if baseline else SHOW_ME_MERGE_REVIEW
-        raise ValueError(f"Merge Review 审核页 {expected} 缺失、更旧或缺少共用主题。"
+        raise ValueError(f"Merge Review 审核页 {expected} 缺失、更旧或缺少共用主题或图片预览。"
                          "按 delivery-pipeline/references/review-presentation.md 更新后再记“通过”。")
     if not design_compare:
         return
@@ -980,13 +991,13 @@ def require_show_me(baseline, design_compare=False) -> None:
 
 
 def settle_present(map_dir: Path, state, ident: str, receipt) -> dict | None:
-    """变更图页写好后才收下 render_present。此时 decide 已经转到 ask_human。"""
+    """变更图页写好后装配图片预览，再收下 render_present。"""
     if not str(ident).startswith("present:merge:"):
         return None
     d = state.get("driver")
     if not d:
         raise ValueError("没有 driver")
-    current = hold_stale_merge_review(decide(state))
+    current = decide(state)
     baseline = (current.get("args") or {}).get("baseline") or ((d.get("reviews") or {}).get("merge") or {}).get("html")
     fresh = fresh_show_me(baseline)
     receipts = d.get("receipts") or {}
@@ -996,6 +1007,11 @@ def settle_present(map_dir: Path, state, ident: str, receipt) -> dict | None:
         where = Path(baseline).with_name(SHOW_ME_MERGE_REVIEW) if baseline else SHOW_ME_MERGE_REVIEW
         raise ValueError(f"审核页 {where} 缺失、更旧或缺少共用主题。"
                          "按 delivery-pipeline/references/review-presentation.md 更新后再交回 render_present。")
+    page = Path(fresh)
+    draft = page.read_text(encoding="utf-8")
+    presented = review_html.with_merge_review_image_preview(draft)
+    if presented != draft:
+        write_text(page, presented)
     if ident in receipts:
         return {"recorded": ident, "duplicate": True}
     body = receipt if isinstance(receipt, dict) else {"written": True}
@@ -1537,11 +1553,19 @@ def _merge_review_open_self_test() -> list[str]:
             failures.append("即使声明 color-scheme，主题缺少实底时 render_present 也应拒绝")
         except ValueError:
             pass
-        Path(page).write_text(review_html.MERGE_REVIEW_THEME + "<h1>change graph</h1>")
+        draft = review_html.MERGE_REVIEW_THEME + '<body><h1>change graph</h1><img src="evidence.png" alt="证据"></body>'
+        Path(page).write_text(draft)
         os.utime(page, (Path(baseline).stat().st_mtime + 5,) * 2)
+        if run(md)["action"] != "render_present":
+            failures.append("有图的审核页应先经 render_present 装配预览")
         accepted = record(md, held["id"], {})
         if accepted.get("recorded") != held["id"] or accepted.get("duplicate"):
             failures.append(f"写好最新页后 record 应收下：{accepted}")
+        published = Path(page).read_text()
+        if 'id="delivery-pipeline-review-image-preview"' not in published or '<img src="evidence.png" alt="证据">' not in published:
+            failures.append("render_present 应为证据原图装配共用图片预览")
+        if not record(md, held["id"], {}).get("duplicate") or Path(page).read_text() != published:
+            failures.append("重交 render_present 回执应保留一份图片预览")
         opened = run(md)
         if opened["action"] != "ask_human" or opened["args"].get("kind") != "merge-review" or opened["args"].get("html") != page:
             failures.append(f"最新审核页就绪后 run 没有让人打开它：{opened}")
