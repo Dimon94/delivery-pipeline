@@ -20,6 +20,7 @@ Canonical 核心链路保持 runtime-neutral:owner 以 name + absolute SKILL.md 
 提交前必跑 `python3 scripts/validate.py`;pre-commit hook 与 CI(.github/workflows/validate.yml)强制执行。
 Git 只 stage 语义相关路径,不用 git add .。
 提交、推送、建 PR 需要用户明确要求。
+合回方式：本地集成。验证通过的任务分支在本地 rebase 后快进合入 `main`；用户要求推送时直接 `git push origin main`，不建 PR，不 force push。
 </constraints>
 
 <forge>
