@@ -26,7 +26,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / 'apps/delivery-config/build.py'
 MYGO = ROOT / 'apps/delivery-config/mygo.config.ts'
-NAME = 'Delivery Pipeline Settings.app'
+NAME = 'Pipeline.app'
 
 
 def load(path, name):
@@ -441,8 +441,8 @@ def build_checks(mod, source, tmp):
     assert plist['CFBundleShortVersionString'] == '0.1.0' and plist['CFBundleIdentifier'] == mod.BUNDLE_ID, 'R3 不改其他键'
 
     # 安装输出：构建号与路径都在
-    text = mod.summary(Path('/Users/x/Applications/Delivery Pipeline Settings.app'), info)
-    assert '658b108 · 2026-11-16 06:40Z' in text and '/Users/x/Applications/Delivery Pipeline Settings.app' in text, f'R3 输出：{text}'
+    text = mod.summary(Path('/Users/x/Applications/Pipeline.app'), info)
+    assert '658b108 · 2026-11-16 06:40Z' in text and '/Users/x/Applications/Pipeline.app' in text, f'R3 输出：{text}'
 
     # 写入必须在 codesign 之前，否则改过的 Info.plist 会让签名失效
     main_src = source[source.index('def main()'):]
