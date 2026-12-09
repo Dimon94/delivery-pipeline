@@ -25,8 +25,8 @@ run 可能在本机执行蜂巢整批合同。长命令交给命令完成事件�
 
 - **dispatch**：按 [派发 §新 work lane 的入口](references/t3code-dispatch.md) 调用 `work_dispatch.py`，使用
   [T3 packet](assets/T3CODE_ROLE_DISPATCH_PACKET.md)。目标仓与 Source 不同时先走 §跨仓路由。
-- **render_present**：按 [审核页呈现](../delivery-pipeline/references/review-presentation.md) 把最新 Merge Review 写到 `args.html`，覆盖同名旧页。用 `html_preview` 看过这一页，再 `record` 这个 id，然后重新 run。不打开 `args.baseline`。
-- **ask_human（审核页）**：Merge Review 只展示 `args.html`（`show-me-merge-review.html`）。旧 map 的 Plan Review 仍展示 `args.html`。先用 `html_preview` 校验高度与明暗可读性，再用 `html_render` 内联展示，不贴裸文件路径；HITL 一次问完。原文作回执。
+- **render_present**：按 [审核页呈现](../delivery-pipeline/references/review-presentation.md) 把最新 Merge Review 写到 `args.html`，覆盖同名旧页。`args.design_compare` 为 true 时，先完成共用 Skill 的当前 HEAD 重拍与逐对核图。用 `html_preview` 看过这一页，再 `record` 这个 id，然后重新 run。不打开 `args.baseline`。
+- **ask_human（审核页）**：Merge Review 只展示 `args.html`（`show-me-merge-review.html`）。有设计对照时先按共用 Skill 核对取图和逐对观察记录。旧 map 的 Plan Review 仍展示 `args.html`。先用 `html_preview` 校验高度与明暗可读性，再用 `html_render` 内联展示，不贴裸文件路径；HITL 一次问完。原文作回执。
 - **judge、invoke_owner、handoff_epic、prepare_map、prepare_contract、remote、halt**：读 [核心 §Run 循环](../delivery-pipeline/SKILL.md)
   的对应分支，按 Action id 交回回执。
 - **人工收口、取消或 replacement**：只读 [生命周期](references/t3code-lifecycle.md) 的相应章节。
