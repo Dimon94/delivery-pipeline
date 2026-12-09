@@ -935,20 +935,22 @@ def touches_ui(plan) -> bool:
 
 
 def fresh_show_me(baseline: str | None) -> str | None:
-    """事实基线旁的审核页不旧于基线时，返回该页路径。否则返回 None。"""
+    """审核页不旧于事实基线且内联共用主题时，返回审核页路径。"""
     if not baseline:
         return None
     base = Path(baseline)
     page = base.with_name(SHOW_ME_MERGE_REVIEW)
     try:
-        fresh = base.is_file() and page.is_file() and page.stat().st_mtime >= base.stat().st_mtime
+        if not base.is_file() or not page.is_file() or page.stat().st_mtime < base.stat().st_mtime:
+            return None
+        text = page.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return None
-    return str(page) if fresh else None
+    return str(page) if review_html.MERGE_REVIEW_THEME in text else None
 
 
 def hold_stale_merge_review(action: dict) -> dict:
-    """审核页缺失或更旧时，不把 ask_human 交出去。"""
+    """审核页就绪后才交回 ask_human。"""
     args = action.get("args") or {}
     if action.get("action") != "ask_human" or args.get("kind") != "merge-review":
         return action
@@ -961,31 +963,17 @@ def hold_stale_merge_review(action: dict) -> dict:
                design_compare=bool(args.get("design_compare")))
 
 
-def _check_show_me_theme(page: str, text: str) -> None:
-    """透明背景配 prefers-color-scheme:dark 时，必须声明 color-scheme 含 dark，避免白底浅字。"""
-    has_dark_media = re.search(r"prefers-color-scheme\s*:\s*dark", text, re.I)
-    has_transparent_bg = re.search(r"background(?:-color)?\s*:\s*transparent", text, re.I)
-    has_color_scheme = (
-        re.search(r"(?<![-\w])color-scheme\s*:\s*[^;}]*dark", text, re.I)
-        or re.search(r"<meta[^>]+name=[\"']color-scheme[\"'][^>]+dark", text, re.I)
-    )
-    if has_dark_media and has_transparent_bg and not has_color_scheme:
-        raise ValueError(
-            f"{page} 使用了透明背景与 prefers-color-scheme:dark 但缺少 color-scheme: light dark，"
-            "独立浏览器与 T3 文件预览在深色模式下会白底浅字：在 :root 补 color-scheme: light dark"
-        )
-
-
 def require_show_me(baseline, design_compare=False) -> None:
-    """Merge Review 通过前，审核页必须存在且不旧于事实基线。"""
+    """Merge Review 通过前，确认审核页就绪并保留所需的设计对照。"""
     page = fresh_show_me(baseline)
     if page is None:
         expected = Path(baseline).with_name(SHOW_ME_MERGE_REVIEW) if baseline else SHOW_ME_MERGE_REVIEW
-        raise ValueError(f"Merge Review 缺最新审核页 {expected}：先按 "
-                         "delivery-pipeline/references/review-presentation.md 写成 show-me-merge-review.html，再记“通过”")
-    text = Path(page).read_text(errors="replace")
-    _check_show_me_theme(page, text)
-    if design_compare and not ("data-design-compare" in text and 'data-side="design"' in text
+        raise ValueError(f"Merge Review 审核页 {expected} 缺失、更旧或缺少共用主题。"
+                         "按 delivery-pipeline/references/review-presentation.md 更新后再记“通过”。")
+    if not design_compare:
+        return
+    text = Path(page).read_text(encoding="utf-8", errors="replace")
+    if not ("data-design-compare" in text and 'data-side="design"' in text
                                and 'data-side="actual"' in text):
         raise ValueError(f"本次涉及 UI，{page} 缺设计与实际对比：按 review-presentation.md §设计对照 "
                          "补 data-design-compare 区块（design 与 actual 两侧），再记“通过”")
@@ -1006,8 +994,8 @@ def settle_present(map_dir: Path, state, ident: str, receipt) -> dict | None:
         if ident in receipts:
             write_json(map_dir / DRIVER_FILE, dict(d, receipts={k: v for k, v in receipts.items() if k != ident}))
         where = Path(baseline).with_name(SHOW_ME_MERGE_REVIEW) if baseline else SHOW_ME_MERGE_REVIEW
-        raise ValueError(f"最新审核页还没写好，或旧于事实基线：{where}")
-    _check_show_me_theme(fresh, Path(fresh).read_text(errors="replace"))
+        raise ValueError(f"审核页 {where} 缺失、更旧或缺少共用主题。"
+                         "按 delivery-pipeline/references/review-presentation.md 更新后再交回 render_present。")
     if ident in receipts:
         return {"recorded": ident, "duplicate": True}
     body = receipt if isinstance(receipt, dict) else {"written": True}
@@ -1538,15 +1526,18 @@ def _merge_review_open_self_test() -> list[str]:
             failures.append("旧页时 record 应拒绝")
         except ValueError:
             pass
-        Path(page).write_text("<style>@media (prefers-color-scheme:dark){:root{--fg:#ede6da}}"
+        Path(page).write_text("<style>:root{color-scheme:light dark}"
+                              "@media (prefers-color-scheme:dark){:root{color:#ede6da}}"
                               "html,body{background:transparent}</style>")
         os.utime(page, (Path(baseline).stat().st_mtime + 5,) * 2)
+        if run(md)["action"] != "render_present":
+            failures.append("主题缺少实底的最新审核页应继续停在 render_present")
         try:
             record(md, held["id"], {})
-            failures.append("透明背景配 prefers-color-scheme:dark 缺 color-scheme 时 render_present 应拒绝")
+            failures.append("即使声明 color-scheme，主题缺少实底时 render_present 也应拒绝")
         except ValueError:
             pass
-        Path(page).write_text("change graph")
+        Path(page).write_text(review_html.MERGE_REVIEW_THEME + "<h1>change graph</h1>")
         os.utime(page, (Path(baseline).stat().st_mtime + 5,) * 2)
         accepted = record(md, held["id"], {})
         if accepted.get("recorded") != held["id"] or accepted.get("duplicate"):
@@ -1574,7 +1565,7 @@ def _merge_review_show_me_self_test() -> list[str]:
         except ValueError:
             pass
         page = md / SHOW_ME_MERGE_REVIEW
-        page.write_text("change graph")
+        page.write_text(review_html.MERGE_REVIEW_THEME + "<h1>change graph</h1>")
         os.utime(page, (base.stat().st_mtime - 60,) * 2)
         try:
             record(md, action["id"], {"reply": "通过"}, action)
@@ -1591,7 +1582,7 @@ def _merge_review_show_me_self_test() -> list[str]:
         base = md / "merge-review.html"
         base.write_text("baseline")
         page = md / SHOW_ME_MERGE_REVIEW
-        page.write_text("change graph")
+        page.write_text(review_html.MERGE_REVIEW_THEME + "<h1>change graph</h1>")
         os.utime(page, (base.stat().st_mtime + 60,) * 2)
         action = act("ask_human", "review:merge:ui", kind="merge-review", html=str(base), design_compare=True)
         try:
@@ -1599,7 +1590,8 @@ def _merge_review_show_me_self_test() -> list[str]:
             failures.append("涉及 UI 而兄弟页缺设计与实际对比时 Merge Review 通过应被拒绝")
         except ValueError:
             pass
-        page.write_text('<section data-design-compare><figure data-side="design">v5</figure>'
+        page.write_text(review_html.MERGE_REVIEW_THEME
+                        + '<section data-design-compare><figure data-side="design">v5</figure>'
                         '<figure data-side="actual">app</figure></section>')
         os.utime(page, (base.stat().st_mtime + 60,) * 2)
         record(md, action["id"], {"reply": "通过"}, action)
@@ -1611,21 +1603,22 @@ def _merge_review_show_me_self_test() -> list[str]:
         base = md / "merge-review.html"
         base.write_text("baseline")
         page = md / SHOW_ME_MERGE_REVIEW
-        broken_css = ("<style>@media (prefers-color-scheme:dark){:root{--fg:var(--foreground,#ede6da)}}"
+        broken_css = ("<style>:root{color-scheme:light dark}"
+                      "@media (prefers-color-scheme:dark){:root{color:#ede6da}}"
                       "html,body{background:transparent}</style>")
         page.write_text(broken_css)
         os.utime(page, (base.stat().st_mtime + 60,) * 2)
         action = act("ask_human", "review:merge:dark", kind="merge-review", html=str(base))
         try:
             record(md, action["id"], {"reply": "通过"}, action)
-            failures.append("透明背景配 prefers-color-scheme:dark 却缺 color-scheme 时应拒绝通过")
+            failures.append("即使声明 color-scheme，主题缺少实底时也应拒绝通过")
         except ValueError:
             pass
-        page.write_text("<style>:root{color-scheme:light dark}</style>" + broken_css)
+        page.write_text(broken_css + review_html.MERGE_REVIEW_THEME)
         os.utime(page, (base.stat().st_mtime + 60,) * 2)
         record(md, action["id"], {"reply": "通过"}, action)
         if not load(md)["driver"]["reviews"]["merge"].get("approved"):
-            failures.append("补齐 color-scheme:light dark 后 Merge Review 通过应写 approved")
+            failures.append("内联共用主题后 Merge Review 通过应写 approved")
     if (touches_ui({"tickets": [{"task": "backend"}, {"task": "frontend"}]}) is not True
             or touches_ui({"tickets": [{"task": "backend"}]}) is not False):
         failures.append("design/frontend 票才算涉及 UI")
@@ -1656,7 +1649,8 @@ def _merge_review_reply_self_test() -> list[str]:
         if rejected.returncode != 1 or page.name not in rejected.stderr or (md / DRIVER_FILE).read_text() != pending:
             failures.append(f"DD-723 Merge Review 缺页：record exit={rejected.returncode}，期望 1 且保留待审状态")
         (md / DRIVER_FILE).write_text(pending)
-        page.write_text('<section data-design-compare><figure data-side="design">v5</figure>'
+        page.write_text(review_html.MERGE_REVIEW_THEME
+                        + '<section data-design-compare><figure data-side="design">v5</figure>'
                         '<figure data-side="actual">app</figure></section>')
         os.utime(page, (baseline.stat().st_mtime + 5,) * 2)
 

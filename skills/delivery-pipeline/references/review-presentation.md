@@ -8,7 +8,7 @@ Merge Review 的事实基线是 `args.baseline`（`merge-review.html`）。Plan 
 
 ## Merge Review：画变更图
 
-给人看的只有同目录的 `show-me-merge-review.html`。`ask_human` 的 `args.html` 就是这个路径。该页缺失或旧于 `args.baseline` 时，`run` 不交 `ask_human`，改交 `render_present`：把最新审核页写到 `args.html`，同名旧页直接覆盖，再 `record` 这个 id，然后重新 `run`。页没写好时 record 失败。写好之前不要打开 `args.baseline`。人回复「通过」时，页仍缺失或更旧，Driver 拒收。审核页保留 `args.baseline` 的全部事实结论（验收证据、风险、偏差、计划对照、回复指令），数字照抄，缺失写 `Unknown`。
+给人看的只有同目录的 `show-me-merge-review.html`。`ask_human` 的 `args.html` 就是这个路径。该页缺失、旧于 `args.baseline` 或缺少[共用主题](#视觉与主题基线)时，`run` 返回 `render_present`：把最新审核页写到 `args.html`，同名旧页直接覆盖，再 `record` 这个 id，然后重新 `run`。提交 `render_present` 回执和回复「通过」时，Driver 都检查审核页是否就绪。审核页保留 `args.baseline` 的全部事实结论（验收证据、风险、偏差、计划对照、回复指令），数字照抄，缺失写 `Unknown`。
 
 Merge Review 可回复「通过」或在开头写「通过」并附说明，例如「通过，保留原行为」。Driver 对两种回复执行同样的审核页校验。含否定、阻断条件或暂停要求的回复保留在当前评审门。
 
@@ -92,8 +92,10 @@ Pele 已知限制：
 
 ## 视觉与主题基线
 
-- `:root` 必须声明 `color-scheme: light dark;`。颜色、字体、圆角全部走宿主主题 CSS 变量（`--foreground`、`--muted-foreground`、`--card`、`--secondary`、`--border`、`--primary`、`--success`、`--warning`、`--destructive`、`--code-background`、`--radius`、`--font-sans`、`--font-mono`），附独立浏览器明暗回退；链接 `a` 显式走 `var(--primary, ...)`。缺 `color-scheme: light dark;` 而使用透明背景与 `@media (prefers-color-scheme: dark)` 时，独立浏览器与 T3 文件预览会在深色模式下画白底浅字，`render_present` 与“通过”回执都会拒收。
-- `html`、`body` 保持透明、无外框、无顶部横幅，高度随内容；但最外层容器**不能贴边**，统一给居中限宽与自适应内边距（如 `max-width: 1040px; margin: 0 auto; padding: clamp(16px, 3vw, 28px) clamp(16px, 3.5vw, 32px) 48px`），兼顾独立浏览器、T3 文件预览与 `html_render`。
+- 将 [review_html.py](../scripts/review_html.py) 中 `MERGE_REVIEW_THEME` 的整个 `<style>` 原样内联到 Merge Review 页 `</head>` 前，放在本页样式之后。它为浅色和深色同时提供实底和文字颜色。正文与 SVG 标签用 `--review-foreground`，次要文字用 `--review-muted`，链接用 `--review-link`。字体、圆角和装饰仍可用宿主变量。
+- 保留共用主题设置的 `html` 和 `body` 画布实底。页面无外框、无顶部横幅、高度随内容。最外层容器居中限宽并使用自适应内边距（如 `max-width: 1040px; margin: 0 auto; padding: clamp(16px, 3vw, 28px) clamp(16px, 3.5vw, 32px) 48px`）。
 - 参照 `show-me` 卡片分组：页头与 1–5 节各自包成独立卡片（`border-radius: 12px`，`padding: 16px–24px`，节间留白 ≥ `20px`），用空间而非横线分组。禁止在最外层容器设全局 `overflow-wrap: anywhere`（会把表格短列拆断，如 `PASS` 折行）；仅对 `code`/`pre` 断词，表头与结论列保持 `white-space: nowrap`。
-- 宽图（`viewBox` 宽度 > 1400 的横向流程图）不要强压到窄容器宽度，按比例保留可读字号（约 `viewBox` 宽度的 65–75%），在自身 `.diagram` 容器内横向滚动。用 headless Chrome 验证宽屏、窄屏（500px）与深色模式（`--blink-settings=preferredColorScheme=0`）截图，确认无白底浅字、无贴边、无横向溢出、无被压扁的文字。
+- 宽图（`viewBox` 宽度 > 1400 的横向流程图）不要强压到窄容器宽度，按比例保留可读字号（约 `viewBox` 宽度的 65–75%），在自身 `.diagram` 容器内横向滚动。验证宽屏与窄屏（500px）时的图中文字和横向滚动。
 - 用真实标签、真实提交短 SHA 与真实数据；长路径与原始 JSON 折进次级 `<details>`。
+
+发布 Merge Review 后，用同一个交付链接分别打开浅色和深色模式，检查标题、正文、链接和图中标签。本地 HTML 预览用于发布前检查。

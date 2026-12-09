@@ -8,8 +8,8 @@
 4. Merge Danger（风险、验证缺口、非阻断 findings、自动处理的偏差、计划调整）
 5. Plan vs Delivery（逐票计划验收与实际交付对照）与测试策略
 
-样式使用宿主主题 CSS 变量（兼顾 T3 Code html_render 与独立浏览器明暗模式），
-不在 html/body/外层容器设置页面背景、外框或 vh 高度。
+事实基线沿用宿主 CSS 变量与透明画布。MERGE_REVIEW_THEME 为对外呈现的
+Merge Review 共用明暗画布和文字颜色。
 """
 
 from __future__ import annotations
@@ -22,6 +22,20 @@ from pathlib import Path
 from typing import Callable
 
 ESC = lambda v: html.escape(str(v if v is not None else "Unknown"))  # noqa: E731
+
+MERGE_REVIEW_THEME = """<style id="delivery-pipeline-merge-review-theme">
+:root {
+  color-scheme: light dark;
+  --review-foreground: CanvasText;
+  --review-muted: color-mix(in srgb, CanvasText 68%, Canvas);
+  --review-link: LinkText;
+}
+html, body {
+  background-color: Canvas;
+  color: var(--review-foreground);
+}
+a { color: var(--review-link); }
+</style>"""
 
 CSS = """\
 :root {
