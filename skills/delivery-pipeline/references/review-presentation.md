@@ -51,7 +51,7 @@ Pele 已知限制：
 - 整体检查跑的 HEAD 不是待合入 HEAD 时，写明两个 SHA，并把未重跑的提交记成验证缺口。
 - 审查结论是 FIX 但修复已按 ADR 关闭时，徽标照写 FIX，下方逐条列出关闭依据（修复提交、红绿证据）。
 - UI 改动放真实对比截图，用 base64 内嵌；缺 Before 截图就只放 After，注明 Before `Unknown`。
-- 截图用普通 `<img>`，提供说明用途的 `alt`。Driver 在 `render_present` 回执中为正文图片统一装配[图片预览](../scripts/merge_review_image_preview.html)。点击截图可在当前页看完整画面和原始尺寸。关闭后回到截图。缺图格保留文字说明。
+- 截图用普通 `<img>`，提供说明用途的 `alt`。Driver 在 `render_present` 回执中为正文图片统一装配[图片预览](../scripts/merge_review_image_preview.html)。点击截图打开预览，滚轮按指针位置缩放，也可以点「−」和「+」。放大后按住图片拖动，随时可切回适应窗口或原始尺寸。关闭后回到截图。缺图格保留文字说明。
 
 ### 3. 设计对照：设计与实际（`args.design_compare` 为 true 时必做）
 

@@ -52,7 +52,8 @@ html:has(#delivery-pipeline-review-image-preview[open]) { overflow: hidden; }
   padding: 10px 12px;
 }
 .dp-image-toolbar strong { overflow-wrap: anywhere; }
-.dp-image-controls { display: flex; gap: 8px; }
+.dp-image-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.dp-image-controls output { min-width: 4ch; text-align: center; font-variant-numeric: tabular-nums; }
 .dp-image-controls button {
   min-height: 36px;
   border: 1px solid color-mix(in srgb, CanvasText 24%, Canvas);
@@ -64,29 +65,43 @@ html:has(#delivery-pipeline-review-image-preview[open]) { overflow: hidden; }
   cursor: pointer;
 }
 .dp-image-stage {
-  box-sizing: border-box;
-  display: grid;
-  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
-  place-items: center;
   height: 400px;
-  padding: 10px;
   background: color-mix(in srgb, CanvasText 6%, Canvas);
   overflow: auto;
+  overflow-anchor: none;
   overscroll-behavior: contain;
+  scrollbar-gutter: stable both-edges;
+  touch-action: pan-x pan-y;
 }
-.dp-image-stage img { width: auto; height: auto; max-width: 100%; max-height: 100%; object-fit: contain; }
-.dp-image-stage[data-size="original"] { display: block; }
-.dp-image-stage[data-size="original"] img { display: block; max-width: none; max-height: none; }
+.dp-image-canvas {
+  box-sizing: border-box;
+  display: grid;
+  place-items: center;
+  width: max-content;
+  min-width: 100%;
+  height: max-content;
+  min-height: 100%;
+  padding: 10px;
+}
+.dp-image-canvas img { display: block; height: auto; max-width: none; max-height: none; user-select: none; }
+.dp-image-stage[data-pannable] img { cursor: grab; }
+.dp-image-stage[data-dragging] img { cursor: grabbing; }
 </style>
 <dialog id="delivery-pipeline-review-image-preview" aria-labelledby="dp-image-title">
   <div class="dp-image-toolbar">
     <strong id="dp-image-title">图片预览</strong>
     <div class="dp-image-controls">
-      <button type="button" data-image-size>原始尺寸</button>
+      <button type="button" data-zoom-out aria-label="缩小">−</button>
+      <output aria-label="缩放比例">100%</output>
+      <button type="button" data-zoom-in aria-label="放大">+</button>
+      <button type="button" data-image-fit>适应窗口</button>
+      <button type="button" data-image-original>原始尺寸</button>
       <button type="button" data-image-close autofocus>关闭</button>
     </div>
   </div>
-  <div class="dp-image-stage" tabindex="0" aria-label="图片区域"><img alt=""></div>
+  <div class="dp-image-stage" tabindex="0" aria-label="图片区域">
+    <div class="dp-image-canvas"><img alt="" draggable="false"></div>
+  </div>
 </dialog>
 <script>
 (() => {
@@ -94,28 +109,80 @@ html:has(#delivery-pipeline-review-image-preview[open]) { overflow: hidden; }
   const heading = dialog.querySelector("#dp-image-title");
   const stage = dialog.querySelector(".dp-image-stage");
   const original = stage.querySelector("img");
-  const size = dialog.querySelector("[data-image-size]");
+  const canvas = stage.querySelector(".dp-image-canvas");
+  const scaleLabel = dialog.querySelector("output");
   const close = dialog.querySelector("[data-image-close]");
   let opener = null;
+  let zoom = "fit";
+  let drag = null;
 
   function fitStage() {
+    if (!dialog.open) return;
     stage.style.height = Math.min(Math.floor(window.innerHeight * 0.72), 750) + "px";
+    renderZoom();
   }
 
-  function setSize(mode) {
-    stage.dataset.size = mode;
-    size.textContent = mode === "original" ? "适应窗口" : "原始尺寸";
+  function fitScale() {
+    const padding = getComputedStyle(canvas);
+    const width = stage.clientWidth - parseFloat(padding.paddingLeft) - parseFloat(padding.paddingRight);
+    const height = stage.offsetHeight - parseFloat(padding.paddingTop) - parseFloat(padding.paddingBottom);
+    return Math.min(1, Math.max(1, width) / original.naturalWidth, Math.max(1, height) / original.naturalHeight);
+  }
+
+  function currentScale() {
+    return zoom === "fit" ? fitScale() : zoom;
+  }
+
+  function renderZoom() {
+    if (!original.naturalWidth) return;
+    const scale = currentScale();
+    original.style.width = original.naturalWidth * scale + "px";
+    scaleLabel.value = Math.round(scale * 100) + "%";
+    stage.toggleAttribute("data-pannable", stage.scrollWidth > stage.clientWidth || stage.scrollHeight > stage.clientHeight);
+  }
+
+  function resetZoom(next) {
+    zoom = next;
+    renderZoom();
     stage.scrollTo(0, 0);
+  }
+
+  function zoomBy(factor, x, y) {
+    if (!original.naturalWidth) return;
+    const before = original.getBoundingClientRect();
+    const stageBox = stage.getBoundingClientRect();
+    x ??= stageBox.left + stage.clientWidth / 2;
+    y ??= stageBox.top + stage.clientHeight / 2;
+    const imageX = (x - before.left) / before.width;
+    const imageY = (y - before.top) / before.height;
+    zoom = Math.min(4, Math.max(Math.min(0.1, fitScale()), currentScale() * factor));
+    renderZoom();
+    const after = original.getBoundingClientRect();
+    stage.scrollBy(after.left + imageX * after.width - x, after.top + imageY * after.height - y);
+  }
+
+  function startDrag(event) {
+    if (event.pointerType !== "mouse" || event.button !== 0 || !stage.hasAttribute("data-pannable")) return;
+    event.preventDefault();
+    drag = {x: event.clientX + stage.scrollLeft, y: event.clientY + stage.scrollTop};
+    original.setPointerCapture(event.pointerId);
+    stage.setAttribute("data-dragging", "");
+  }
+
+  function endDrag() {
+    drag = null;
+    stage.removeAttribute("data-dragging");
   }
 
   function openImage(button, image, label) {
     opener = button;
     heading.textContent = label;
+    zoom = "fit";
     original.src = image.currentSrc || image.src;
     original.alt = image.alt;
-    fitStage();
     dialog.showModal();
-    setSize("fit");
+    fitStage();
+    stage.scrollTo(0, 0);
   }
 
   function addTrigger(image) {
@@ -139,7 +206,22 @@ html:has(#delivery-pipeline-review-image-preview[open]) { overflow: hidden; }
   }
 
   window.addEventListener("resize", fitStage);
-  size.addEventListener("click", () => setSize(stage.dataset.size === "original" ? "fit" : "original"));
+  original.addEventListener("load", renderZoom);
+  dialog.querySelector("[data-image-fit]").addEventListener("click", () => resetZoom("fit"));
+  dialog.querySelector("[data-image-original]").addEventListener("click", () => resetZoom(1));
+  dialog.querySelector("[data-zoom-in]").addEventListener("click", () => zoomBy(1.2));
+  dialog.querySelector("[data-zoom-out]").addEventListener("click", () => zoomBy(1 / 1.2));
+  stage.addEventListener("wheel", event => {
+    if (!event.deltaY) return;
+    event.preventDefault();
+    const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? stage.clientHeight : 1;
+    zoomBy(Math.exp(-event.deltaY * unit / 600), event.clientX, event.clientY);
+  }, {passive: false});
+  original.addEventListener("pointerdown", startDrag);
+  original.addEventListener("pointermove", event => {
+    if (drag) stage.scrollTo(drag.x - event.clientX, drag.y - event.clientY);
+  });
+  original.addEventListener("lostpointercapture", endDrag);
   close.addEventListener("click", () => dialog.close());
   dialog.addEventListener("click", event => {
     if (event.target === dialog) dialog.close();
@@ -148,6 +230,7 @@ html:has(#delivery-pipeline-review-image-preview[open]) { overflow: hidden; }
     if (dialog.open) return;
     opener?.focus({preventScroll: true});
     opener = null;
+    endDrag();
     original.removeAttribute("src");
   });
 })();
