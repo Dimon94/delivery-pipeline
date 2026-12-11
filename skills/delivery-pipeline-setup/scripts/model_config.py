@@ -1443,10 +1443,125 @@ def claude_endpoint(settings: dict, env: Mapping[str, str],
 EFFORT_ORDER = ('low', 'medium', 'high', 'xhigh', 'max')
 
 
-class HarnessModel(TypedDict):
+class HarnessModel(TypedDict, total=False):
     native_id: str
-    gateway_id: str
+    gateway_id: str | None
     efforts: list[str]
+    direct: bool
+
+
+PI_LOCAL_GATEWAY_URL = 'http://127.0.0.1:3425/v1'
+
+_PI_RUNTIME_PROBE_JS = """
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+const pkgDir = process.argv[1];
+const load = p => import(pathToFileURL(path.join(pkgDir, p)).href);
+const { getSupportedThinkingLevels, clampThinkingLevel } = await load('node_modules/@earendil-works/pi-ai/dist/models.js');
+const { ModelRuntime } = await load('dist/core/model-runtime.js');
+const rt = await ModelRuntime.create({ allowModelNetwork: false, signal: AbortSignal.timeout(15_000) });
+const avail = await rt.getAvailable(undefined, { signal: AbortSignal.timeout(15_000) });
+const rows = avail.map(m => {
+  const levels = getSupportedThinkingLevels(m);
+  const map = m.thinkingLevelMap && typeof m.thinkingLevelMap === 'object' ? m.thinkingLevelMap : null;
+  const efforts = levels.filter(e =>
+    e !== 'off' && e !== 'ultra' &&
+    clampThinkingLevel(m, e) === e &&
+    (!map || !Object.hasOwn(map, e) || map[e] === e)
+  );
+  return {
+    provider: m.provider,
+    id: m.id,
+    baseUrl: typeof m.baseUrl === 'string' ? m.baseUrl : '',
+    api: typeof m.api === 'string' ? m.api : '',
+    forceAdaptiveThinking: Boolean(m.compat && m.compat.forceAdaptiveThinking),
+    efforts,
+  };
+});
+process.stdout.write(JSON.stringify(rows));
+""".strip()
+
+
+def pi_runtime_models(entries: object, *, gateway_url: str = PI_LOCAL_GATEWAY_URL) -> list[HarnessModel]:
+    """将 Pi ModelRuntime.getAvailable() 输出归一化为 HarnessModel 列表。"""
+    if not isinstance(entries, list):
+        raise ValueError('Pi runtime model list must be a list')
+    target_gateway = gateway_url.rstrip('/')
+    models: list[HarnessModel] = []
+    seen: set[str] = set()
+    for item in entries:
+        if not isinstance(item, dict):
+            continue
+        provider = item.get('provider')
+        model_id = item.get('id')
+        raw_efforts = item.get('efforts')
+        if (not isinstance(provider, str) or not provider
+                or not isinstance(model_id, str) or not model_id
+                or not isinstance(raw_efforts, list)):
+            continue
+        native_id = f'{provider}/{model_id}'
+        if native_id in seen:
+            continue
+        efforts = list(dict.fromkeys(
+            e for e in raw_efforts if isinstance(e, str) and e and e not in ('off', 'ultra')
+        ))
+        is_local_magpie = (
+            provider == 'magpie'
+            and isinstance(item.get('baseUrl'), str)
+            and item['baseUrl'].rstrip('/') == target_gateway
+        )
+        if is_local_magpie and item.get('api') == 'anthropic-messages' and not item.get('forceAdaptiveThinking'):
+            efforts = [e for e in efforts if e not in ('xhigh', 'max')]
+        if not efforts:
+            continue
+        seen.add(native_id)
+        entry: HarnessModel = {
+            'native_id': native_id,
+            'gateway_id': model_id if is_local_magpie else None,
+            'efforts': efforts,
+        }
+        if not is_local_magpie:
+            entry['direct'] = True
+        models.append(entry)
+    return models
+
+
+def _find_pi_package(binary: str) -> Path | None:
+    resolved = Path(binary).resolve()
+    for parent in resolved.parents[:4]:
+        pkg = parent / 'package.json'
+        if not pkg.exists():
+            continue
+        try:
+            meta = json.loads(pkg.read_text(encoding='utf-8'))
+            if meta.get('name') == '@earendil-works/pi-coding-agent':
+                return parent
+        except (OSError, ValueError, TypeError):
+            continue
+    return None
+
+
+def _collect_pi_runtime(binary: str) -> list[HarnessModel] | None:
+    import shutil
+    import subprocess
+    package = _find_pi_package(binary)
+    if package is None:
+        return None
+    sibling_node = Path(binary).parent / 'node'
+    node_bin = str(sibling_node) if sibling_node.exists() else shutil.which('node')
+    if not node_bin:
+        return None
+    try:
+        proc = subprocess.run(
+            [node_bin, '--input-type=module', '-e', _PI_RUNTIME_PROBE_JS, str(package)],
+            capture_output=True, text=True, timeout=15,
+            env={**os.environ, 'PATH': str(Path(binary).parent) + os.pathsep + os.environ.get('PATH', '')},
+        )
+        if proc.returncode != 0 or not proc.stdout.strip():
+            return None
+        return pi_runtime_models(json.loads(proc.stdout))
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
 
 
 def claude_models(catalog: dict) -> list[HarnessModel]:
@@ -1581,7 +1696,7 @@ def probe(raw: dict, request_id: str) -> ProbeEvidence:
                 native = model.get('native_id')
                 if not isinstance(native, str) or not native:
                     continue
-                if route in ('direct', 'official', 'cli', 'cache'):
+                if route in ('direct', 'official', 'cli', 'cache') or model.get('direct') is True:
                     allowed = model.get('efforts', [])
                 elif gateway.get('status') == 'ok':
                     allowed = [e for e in model.get('efforts', [])
@@ -1609,7 +1724,7 @@ def collect_harnesses(agents=CLI_AGENTS) -> dict:
     import shutil
     import subprocess
     home = Path.home()
-    def command(agent, args):
+    def find_binary(agent):
         binary = shutil.which(agent)
         if not binary:
             candidates = {'codex': home/'.local/bin/codex', 'claude': home/'.bun/bin/claude',
@@ -1618,6 +1733,9 @@ def collect_harnesses(agents=CLI_AGENTS) -> dict:
             if agent == 'pi' and not binary:
                 installed = list((home/'.nvm/versions/node').glob('*/bin/pi'))
                 binary = str(installed[0]) if len(installed) == 1 else None
+        return binary
+    def command(agent, args):
+        binary = find_binary(agent)
         if not binary:
             return None
         try:
@@ -1660,25 +1778,33 @@ def collect_harnesses(agents=CLI_AGENTS) -> dict:
             except (OSError, ValueError, KeyError, TypeError):
                 codex['reason'] = '无法读取 Codex 内置模型清单'
     if 'pi' in agents:
-        output = command('pi', ['--list-models', 'magpie'])
-        try:
-            config = json.loads((home/'.pi/agent/models.json').read_text())
-            provider = config.get('providers', {}).get('magpie', {})
-            models = []
-            if provider.get('baseUrl', '').rstrip('/') == 'http://127.0.0.1:3425/v1':
-                for m in provider.get('models', []):
-                    if not output or m['id'] not in output:
-                        continue
-                    mapping = m.get('thinkingLevelMap', {})
-                    efforts = [e for e, value in mapping.items() if value == e and e not in ('off','ultra')]
-                    api = m.get('api', provider.get('api'))
-                    if api == 'anthropic-messages' and not m.get('compat', {}).get('forceAdaptiveThinking'):
-                        efforts = [e for e in efforts if e not in ('xhigh','max')]
-                    models.append({'native_id': 'magpie/'+m['id'], 'gateway_id': m['id'], 'efforts': efforts})
-            result['pi'] = {'binary': output is not None,'route': 'gateway' if models else None, 'models': models,
-                            'origin': 'Pi 注册清单、模型映射与网关清单交集'}
-        except (OSError, ValueError, KeyError):
-            result['pi'] = {'binary': output is not None}
+        pi_binary = find_binary('pi')
+        runtime_models = _collect_pi_runtime(pi_binary) if pi_binary else None
+        if runtime_models is not None:
+            has_gateway = any(m.get('gateway_id') for m in runtime_models)
+            route = 'gateway' if has_gateway else ('direct' if runtime_models else None)
+            origin = ('Pi 已认证模型清单（含本地网关交集）' if has_gateway else 'Pi 已认证模型清单')
+            result['pi'] = {'binary': True, 'route': route, 'models': runtime_models, 'origin': origin}
+        else:
+            output = command('pi', ['--list-models', 'magpie'])
+            try:
+                config = json.loads((home/'.pi/agent/models.json').read_text())
+                provider = config.get('providers', {}).get('magpie', {})
+                models = []
+                if provider.get('baseUrl', '').rstrip('/') == PI_LOCAL_GATEWAY_URL:
+                    for m in provider.get('models', []):
+                        if not output or m['id'] not in output:
+                            continue
+                        mapping = m.get('thinkingLevelMap', {})
+                        efforts = [e for e, value in mapping.items() if value == e and e not in ('off','ultra')]
+                        api = m.get('api', provider.get('api'))
+                        if api == 'anthropic-messages' and not m.get('compat', {}).get('forceAdaptiveThinking'):
+                            efforts = [e for e in efforts if e not in ('xhigh','max')]
+                        models.append({'native_id': 'magpie/'+m['id'], 'gateway_id': m['id'], 'efforts': efforts})
+                result['pi'] = {'binary': output is not None,'route': 'gateway' if models else None, 'models': models,
+                                'origin': 'Pi 注册清单、模型映射与网关清单交集'}
+            except (OSError, ValueError, KeyError):
+                result['pi'] = {'binary': output is not None}
     if 'claude' in agents:
         import time
         import urllib.request
@@ -2932,6 +3058,56 @@ def self_test() -> list[str]:
                 failures.append(f"unexpected error for all-off group: {err}")
         else:
             failures.append("v11 all-off group was resolved instead of rejected")
+        # Pi multi-provider runtime normalization & mixed gateway/direct probe
+        pi_models = pi_runtime_models([
+            {
+                "provider": "google-ai-ultra",
+                "id": "gemini-4-neon",
+                "baseUrl": "https://generativelanguage.googleapis.com/v1beta",
+                "api": "google-interactions",
+                "efforts": ["low", "medium", "high", "xhigh"],
+            },
+            {
+                "provider": "magpie",
+                "id": "claude/claude-opus-5-5",
+                "baseUrl": PI_LOCAL_GATEWAY_URL,
+                "api": "anthropic-messages",
+                "forceAdaptiveThinking": False,
+                "efforts": ["low", "high", "xhigh", "max"],
+            },
+            {
+                "provider": "magpie",
+                "id": "doubao-work/doubao-2.1-pro",
+                "baseUrl": PI_LOCAL_GATEWAY_URL,
+                "api": "openai-completions",
+                "efforts": [],
+            },
+        ])
+        if pi_models != [
+            {"native_id": "google-ai-ultra/gemini-4-neon", "gateway_id": None, "efforts": ["low", "medium", "high", "xhigh"], "direct": True},
+            {"native_id": "magpie/claude/claude-opus-5-5", "gateway_id": "claude/claude-opus-5-5", "efforts": ["low", "high"]},
+        ]:
+            failures.append(f"pi_runtime_models normalized unexpectedly: {pi_models}")
+        mixed_ok = probe({
+            "gateway": {
+                "status": "ok",
+                "data": [{"id": "claude/claude-opus-5-5", "supported_reasoning_levels": [{"effort": "high"}]}],
+            },
+            "harnesses": {"pi": {"binary": True, "route": "gateway", "models": pi_models, "origin": "test"}},
+        }, "self-test-pi-mixed")
+        if mixed_ok["capabilities"]["pi"]["models"] != {
+            "google-ai-ultra/gemini-4-neon": ["low", "medium", "high", "xhigh"],
+            "magpie/claude/claude-opus-5-5": ["high"],
+        }:
+            failures.append(f"probe mixed pi models mismatch: {mixed_ok['capabilities']['pi']['models']}")
+        mixed_down = probe({
+            "gateway": {"status": "unreachable"},
+            "harnesses": {"pi": {"binary": True, "route": "gateway", "models": pi_models, "origin": "test"}},
+        }, "self-test-pi-down")
+        if mixed_down["capabilities"]["pi"]["models"] != {
+            "google-ai-ultra/gemini-4-neon": ["low", "medium", "high", "xhigh"],
+        }:
+            failures.append(f"probe pi direct models dropped when gateway unreachable: {mixed_down['capabilities']['pi']['models']}")
     return failures
 
 

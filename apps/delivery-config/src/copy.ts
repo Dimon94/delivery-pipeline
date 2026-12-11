@@ -313,7 +313,7 @@ export function issueLinkLabel(url:string):string {
  return m?m[1]!:copy.打开Linear;
 }
 const families:Record<string,string>={glm:'GLM',minimax:'MiniMax',gpt:'GPT',claude:'Claude',kimi:'Kimi',gemini:'Gemini',deepseek:'DeepSeek',grok:'Grok',k3:'Kimi K3',hy3:'腾讯混元'};
-export const sources:Record<string,string>={auto:'自动路由',group:'模型分组',junbo:'骏伯',codex:'OpenAI',claude:'Anthropic',cursor:'Cursor',grok:'xAI','kimi-code-cn':'Kimi Code','workbuddy-ai':'WorkBuddy'};
+export const sources:Record<string,string>={auto:'自动路由',group:'模型分组',junbo:'骏伯',codex:'OpenAI',claude:'Anthropic',cursor:'Cursor',grok:'xAI','kimi-code-cn':'Kimi Code','workbuddy-ai':'WorkBuddy','google-ai-ultra':'Google AI Ultra','openai-codex':'OpenAI Codex',radius:'Radius',xai:'xAI 直连'};
 export function modelLabel(raw:string):string {
  if(!raw)return '请选择模型';
  const parts=raw.split('/'),leaf=parts.pop()!,base=leaf.split('@')[0]!;
