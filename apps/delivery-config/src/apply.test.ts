@@ -1,4 +1,6 @@
 import {test,expect} from 'bun:test';
+import {readFileSync} from 'fs';
+import {Window} from 'happy-dom';
 import {Draft,cell,type Config,type Evidence} from './draft';
 const a={agent:'pi',model:'alpha',effort:'high'},b={agent:'claude',model:'beta',effort:'low'};
 const names=['planning','design','frontend','backend','testing'];
@@ -43,4 +45,102 @@ test('复制遵守选择闸门，已核对但选择被禁用也不能写草稿',
  expect(d.canEdit().select).toBe(false);
  expect(d.applyPrimary('work.planning',targets)).toEqual({kind:'refused',reason:{kind:'not_checked'}});
  expect(d.config).toEqual(before);
+});
+
+test('.group-bind-select 使用已定义的 --ink 色板，不使用未定义的 --fg',()=>{
+ const css=readFileSync(new URL('./style.css',import.meta.url),'utf8');
+ const win=new Window();
+ const sheet=new win.CSSStyleSheet();
+ sheet.replaceSync(css);
+ const rules=[...sheet.cssRules].filter((r):r is CSSStyleRule=>r.type===1);
+ const bindRule=rules.find(r=>r.selectorText==='.group-bind-select');
+ expect(bindRule).toBeDefined();
+ expect(bindRule!.style.getPropertyValue('color')).toBe('var(--ink)');
+ expect(css).not.toContain('var(--fg)');
+});
+
+test('#close-diagnostic、#recover 与 #cancel-apply 使用 .plain 按钮样式，且 .apply-popup 支持 Tab/Shift+Tab 焦点循环与 Escape 恢复焦点',async()=>{
+ const win=new Window({width:1200,height:800});
+ const doc=win.document;
+ const cfg:Config={
+  version:7,
+  model_families:{},
+  work:Object.fromEntries(['planning','design','frontend','backend'].map((n,i)=>[n,{...(i===0?a:b),fallbacks:[]}])),
+  review:Object.fromEntries(['implementation','whole-change'].map(s=>[s,Object.fromEntries(['standards','spec'].map(x=>[x,{...a,candidates:[]}]))])),
+  modes:{},
+ };
+ const prev={window:(globalThis as Record<string,unknown>).window,document:(globalThis as Record<string,unknown>).document,navigator:(globalThis as Record<string,unknown>).navigator,mygo:(globalThis as Record<string,unknown>).mygo};
+ Object.assign(globalThis,{
+  window:win,
+  document:doc,
+  navigator:win.navigator,
+  mygo:{
+   call:async(name:string,id:string)=>{
+    if(name==='Host.ReadBoard')return {schema:1,generated_at:'2026-01-01T00:00:00Z',lanes_root:'/tmp',repos:[],inbox:[],probes:[],errors:[]};
+    if(name==='Host.AppInfo')return {config_path:'/tmp/apply-test.json'};
+    if(name==='Host.ReadConfig')return {file_state:'ready',config:structuredClone(cfg),base_hash:'h1',cells:{}};
+    if(name==='Host.ProbeCapabilities')return {request_id:id,observed_at:'now',gateway:{status:'ok'},sources:{pi:{status:'ok'},claude:{status:'ok'}},capabilities:{pi:{binary:true,models:{alpha:['high']}},claude:{binary:true,models:{beta:['low']}}}};
+    if(name==='Host.Apply')return {status:'rejected',error:{code:'base_conflict'}};
+    throw Error(name);
+   },
+  },
+ });
+ try {
+  doc.body.innerHTML='<div id="app"></div>';
+  await import('./main?apply-a11y');
+  await new Promise(r=>setTimeout(r,30));
+
+  // 打开诊断页：#close-diagnostic 具备 .plain 类
+  doc.querySelector<HTMLButtonElement>('#diagnostic')!.click();
+  const closeDiag=doc.querySelector<HTMLButtonElement>('#close-diagnostic')!;
+  expect(closeDiag).not.toBeNull();
+  expect(closeDiag.classList.contains('plain')).toBe(true);
+  closeDiag.click();
+
+  // 打开批量复制弹层：#cancel-apply 具备 .plain 类，Tab / Shift+Tab 在弹层内循环焦点，Escape 关闭并恢复焦点
+  const trigger=()=>doc.querySelector<HTMLButtonElement>('button[data-apply-from="work.planning"]')!;
+  trigger().click();
+  const popup=doc.querySelector<HTMLElement>('.apply-popup')!;
+  expect(popup).not.toBeNull();
+  const cancelBtn=popup.querySelector<HTMLButtonElement>('#cancel-apply')!;
+  const applyBtn=popup.querySelector<HTMLButtonElement>('#apply-primary')!;
+  expect(cancelBtn.classList.contains('plain')).toBe(true);
+
+  const checkboxes=[...popup.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')];
+  expect(checkboxes.length).toBe(3);
+  expect(doc.activeElement===checkboxes[0]).toBe(true);
+
+  const sendKey=(key:string,shiftKey=false)=>{
+   (doc.activeElement as HTMLElement).dispatchEvent(new win.KeyboardEvent('keydown',{key,shiftKey,bubbles:true,cancelable:true}));
+  };
+
+  // Tab 正向遍历：checkbox[0] -> checkbox[1] -> checkbox[2] -> #cancel-apply -> #apply-primary -> 回绕 checkbox[0]
+  sendKey('Tab');expect(doc.activeElement===checkboxes[1]).toBe(true);
+  sendKey('Tab');expect(doc.activeElement===checkboxes[2]).toBe(true);
+  sendKey('Tab');expect(doc.activeElement===cancelBtn).toBe(true);
+  sendKey('Tab');expect(doc.activeElement===applyBtn).toBe(true);
+  sendKey('Tab');expect(doc.activeElement===checkboxes[0]).toBe(true);
+  expect(doc.querySelector('.apply-popup')).not.toBeNull();
+
+  // Shift+Tab 反向回绕：checkbox[0] -> #apply-primary -> #cancel-apply
+  sendKey('Tab',true);expect(doc.activeElement===applyBtn).toBe(true);
+  sendKey('Tab',true);expect(doc.activeElement===cancelBtn).toBe(true);
+
+  // Escape 关闭弹层并恢复焦点到触发按钮
+  sendKey('Escape');
+  expect(doc.querySelector('.apply-popup')).toBeNull();
+  expect(doc.activeElement===trigger()).toBe(true);
+
+  // 触发冲突保存：#recover 具备 .plain 类
+  trigger().click();
+  doc.querySelector<HTMLButtonElement>('#apply-primary')!.click();
+  doc.querySelector<HTMLButtonElement>('#diff')!.click();
+  doc.querySelector<HTMLButtonElement>('#save')!.click();
+  await new Promise(r=>setTimeout(r,30));
+  const recoverBtn=doc.querySelector<HTMLButtonElement>('#recover')!;
+  expect(recoverBtn).not.toBeNull();
+  expect(recoverBtn.classList.contains('plain')).toBe(true);
+ } finally {
+  Object.assign(globalThis,prev);
+ }
 });
