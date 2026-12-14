@@ -70,15 +70,35 @@ CSS = """\
   --dp-card: var(--card, color-mix(in srgb, CanvasText 3%, Canvas));
   --dp-subtle: var(--secondary, color-mix(in srgb, CanvasText 6%, Canvas));
   --dp-code: var(--code-background, color-mix(in srgb, CanvasText 7%, Canvas));
-  --dp-border: var(--border, color-mix(in srgb, CanvasText 15%, Canvas));
-  --dp-primary: var(--primary, #3b82f6);
-  --dp-ok: var(--success, #22c55e);
-  --dp-warn: var(--warning, #eab308);
-  --dp-danger: var(--destructive, #ef4444);
-  --dp-info: var(--info, #38bdf8);
+  --dp-border: var(--border, #6b7280);
+  --dp-primary: var(--primary, #1d4ed8);
+  --dp-ok: var(--success, #166534);
+  --dp-warn: var(--warning, #92400e);
+  --dp-danger: var(--destructive, #b91c1c);
+  --dp-info: var(--info, #075985);
   --dp-radius: var(--radius, 10px);
   --dp-sans: var(--font-sans, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
   --dp-mono: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --dp-border: var(--border, #9ca3af);
+    --dp-primary: var(--primary, #60a5fa);
+    --dp-ok: var(--success, #4ade80);
+    --dp-warn: var(--warning, #facc15);
+    --dp-danger: var(--destructive, #fca5a5);
+    --dp-info: var(--info, #38bdf8);
+  }
+}
+@supports (color: light-dark(#000, #fff)) {
+  :root {
+    --dp-border: var(--border, light-dark(#6b7280, #9ca3af));
+    --dp-primary: var(--primary, light-dark(#1d4ed8, #60a5fa));
+    --dp-ok: var(--success, light-dark(#166534, #4ade80));
+    --dp-warn: var(--warning, light-dark(#92400e, #facc15));
+    --dp-danger: var(--destructive, light-dark(#b91c1c, #fca5a5));
+    --dp-info: var(--info, light-dark(#075985, #38bdf8));
+  }
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; padding: 0; background: transparent; color: var(--dp-fg); font: 14px/1.55 var(--dp-sans); }
@@ -86,6 +106,7 @@ html, body { margin: 0; padding: 0; background: transparent; color: var(--dp-fg)
 h1, h2, h3, p { margin: 0; }
 a { color: var(--dp-primary); text-decoration: none; }
 a:hover { text-decoration: underline; }
+a:focus-visible { outline: 2px solid var(--dp-primary); outline-offset: 2px; border-radius: 3px; }
 code, pre { font-family: var(--dp-mono); font-size: 12.5px; overflow-wrap: anywhere; }
 code { background: var(--dp-code); padding: 1px 5px; border-radius: 5px; }
 pre { white-space: pre-wrap; background: var(--dp-code); border: 1px solid var(--dp-border); border-radius: calc(var(--dp-radius) - 2px); padding: 12px; margin: 8px 0 0; font-size: 12px; line-height: 1.5; }
@@ -104,10 +125,10 @@ pre { white-space: pre-wrap; background: var(--dp-code); border: 1px solid var(-
 /* Pills & badges */
 .dp-pill { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px; font-size: 11.5px; font-weight: 600; line-height: 1.45; white-space: nowrap; border: 1px solid var(--dp-border); background: var(--dp-subtle); color: var(--dp-fg); }
 .dp-pill-lg { padding: 4px 11px; font-size: 12.5px; }
-.dp-ok { background: color-mix(in srgb, var(--dp-ok) 15%, transparent); border-color: color-mix(in srgb, var(--dp-ok) 38%, transparent); color: var(--dp-ok); }
-.dp-warn { background: color-mix(in srgb, var(--dp-warn) 16%, transparent); border-color: color-mix(in srgb, var(--dp-warn) 40%, transparent); color: var(--dp-warn); }
-.dp-danger { background: color-mix(in srgb, var(--dp-danger) 15%, transparent); border-color: color-mix(in srgb, var(--dp-danger) 40%, transparent); color: var(--dp-danger); }
-.dp-info { background: color-mix(in srgb, var(--dp-primary) 14%, transparent); border-color: color-mix(in srgb, var(--dp-primary) 36%, transparent); color: var(--dp-primary); }
+.dp-ok { background: color-mix(in srgb, var(--dp-ok) 12%, transparent); border-color: color-mix(in srgb, var(--dp-ok) 70%, transparent); color: var(--dp-ok); }
+.dp-warn { background: color-mix(in srgb, var(--dp-warn) 12%, transparent); border-color: color-mix(in srgb, var(--dp-warn) 70%, transparent); color: var(--dp-warn); }
+.dp-danger { background: color-mix(in srgb, var(--dp-danger) 12%, transparent); border-color: color-mix(in srgb, var(--dp-danger) 70%, transparent); color: var(--dp-danger); }
+.dp-info { background: color-mix(in srgb, var(--dp-primary) 12%, transparent); border-color: color-mix(in srgb, var(--dp-primary) 70%, transparent); color: var(--dp-primary); }
 .dp-neutral { background: var(--dp-subtle); border-color: var(--dp-border); color: var(--dp-muted); }
 
 /* KPI strip */
@@ -174,6 +195,7 @@ pre { white-space: pre-wrap; background: var(--dp-code); border: 1px solid var(-
 
 /* Table */
 .dp-scroll { overflow-x: auto; border: 1px solid var(--dp-border); border-radius: var(--dp-radius); background: var(--dp-card); }
+.dp-scroll:focus-visible { outline: 2px solid var(--dp-primary); outline-offset: 2px; }
 table { border-collapse: collapse; width: 100%; font-size: 13px; }
 th { font-size: 11.5px; font-weight: 700; color: var(--dp-muted); text-transform: uppercase; letter-spacing: 0.03em; background: var(--dp-subtle); border-bottom: 1px solid var(--dp-border); padding: 9px 12px; text-align: left; white-space: nowrap; }
 td { border-bottom: 1px solid var(--dp-border); padding: 11px 12px; vertical-align: top; text-align: left; }
@@ -192,6 +214,7 @@ tr:last-child td { border-bottom: 0; }
 details { margin-top: 8px; }
 summary { cursor: pointer; font-size: 12.5px; font-weight: 600; color: var(--dp-muted); user-select: none; }
 summary:hover { color: var(--dp-fg); }
+summary:focus-visible { outline: 2px solid var(--dp-primary); outline-offset: 2px; border-radius: 4px; }
 .dp-footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; background: color-mix(in srgb, var(--dp-primary) 9%, var(--dp-card)); border: 1px solid color-mix(in srgb, var(--dp-primary) 30%, var(--dp-border)); border-radius: var(--dp-radius); padding: 12px 16px; font-size: 13px; font-weight: 500; }
 
 @media (max-width: 640px) {
@@ -961,8 +984,8 @@ def render(
     thead = "<thead><tr><th>票</th><th>波次 / 依赖</th><th>计划验收</th>" + ("<th>实际交付</th>" if kind == "merge" else "") + "</tr></thead>"
     sections.append(
         '<section class="dp-section">'
-        '<div class="dp-section-head"><h2 class="dp-section-title">计划与交付</h2></div>'
-        f'<div class="dp-scroll"><table>{thead}<tbody>{"".join(table_rows)}</tbody></table></div></section>'
+        '<div class="dp-section-head"><h2 id="dp-plan-delivery-heading" class="dp-section-title">计划与交付</h2></div>'
+        f'<div class="dp-scroll" tabindex="0" role="region" aria-labelledby="dp-plan-delivery-heading"><table>{thead}<tbody>{"".join(table_rows)}</tbody></table></div></section>'
     )
 
     # 6. Test Strategy & Preflight

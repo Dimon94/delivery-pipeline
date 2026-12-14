@@ -2307,11 +2307,32 @@ def _review_html_self_test() -> list[str]:
         if not any("整体检查 t 修复 1 轮" in item for item in devs):
             failures.append(f"testing 修复应计入偏差: {devs}")
         page = render(state, "merge")
+        plan_page = render(state, "plan")
         for must in ("导入与类型检查通过", "历史样本回归零崩溃", "Stale note", "Missing main hook",
                      "Live CI check pending", "42 项通过", "classifier.py", "需保持 fail-close",
                      "单测覆盖全部规则", "var(--foreground", "超出合同范围", "deploy/extra.py"):
             if must not in page:
                 failures.append(f"Merge Review 缺预期内容: {must}")
+        a11y_must = (
+            "var(--primary, light-dark(#1d4ed8, #60a5fa))",
+            "var(--success, light-dark(#166534, #4ade80))",
+            "var(--warning, light-dark(#92400e, #facc15))",
+            "var(--destructive, light-dark(#b91c1c, #fca5a5))",
+            "var(--info, light-dark(#075985, #38bdf8))",
+            "var(--border, light-dark(#6b7280, #9ca3af))",
+            "@media (prefers-color-scheme: dark)",
+            "12%, transparent",
+            "70%, transparent",
+            'id="dp-plan-delivery-heading"',
+            '<div class="dp-scroll" tabindex="0" role="region" aria-labelledby="dp-plan-delivery-heading">',
+            ".dp-scroll:focus-visible { outline: 2px solid var(--dp-primary);",
+            "a:focus-visible { outline: 2px solid var(--dp-primary);",
+            "summary:focus-visible { outline: 2px solid var(--dp-primary);",
+        )
+        for label, html_doc in (("Merge Review", page), ("Plan Review", plan_page)):
+            for must in a11y_must:
+                if must not in html_doc:
+                    failures.append(f"{label} 缺无障碍规则: {must}")
         for forbid in ("波次内补票", "01=superseded", "{&quot;e2e&quot;", "100vh"):
             if forbid in page:
                 failures.append(f"Merge Review 不应含原始噪音: {forbid}")
