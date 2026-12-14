@@ -164,7 +164,7 @@ select.pill{border:0;color:var(--ink);font:inherit;width:100%;height:32px;appear
 #board-view .app-bar .plain{height:28px;padding:0 10px;border-radius:6px;font-size:12px;border:1px solid var(--line);background:var(--card);color:var(--ink)}
 #board-view .app-bar .plain:hover{background:var(--pill-hover)}
 #board-view .app-bar .plain:disabled{opacity:.55;cursor:default;color:var(--faint)}
-#board-view .app-bar .plain[aria-pressed="false"]{background:var(--accent-bg);border-color:color-mix(in srgb,var(--accent) 45%,var(--line))}
+#board-view .app-bar .plain[aria-expanded="true"]{background:var(--accent-bg);border-color:color-mix(in srgb,var(--accent) 45%,var(--line))}
 .board-linear-bar{display:flex;align-items:center;gap:8px;min-width:0;max-width:46vw}
 .board-linear-status{font-size:11.5px;color:var(--muted);padding:3px 8px;border-radius:6px;background:var(--pill);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
 .board-linear-status.is-ok{color:var(--green);background:color-mix(in srgb,var(--green) 10%,var(--card))}
@@ -280,7 +280,7 @@ select.pill{border:0;color:var(--ink);font:inherit;width:100%;height:32px;appear
 .mmf-edge-label .mmf-edge-kind{font-weight:600;white-space:nowrap;flex:none}
 .mmf-edge-label .mmf-edge-text{display:none;color:var(--fg-2)}
 .graph.has-hover .mmf-edge-label.dimmed{opacity:.15}
-.graph.has-hover .mmf-edge-label.chain{z-index:5;max-width:340px;opacity:1;border-color:var(--accent);background:var(--pop-bg);box-shadow:0 4px 12px #0002}
+.graph.has-hover .mmf-edge-label.chain{z-index:5;max-width:340px;opacity:1;pointer-events:auto;border-color:var(--accent);background:var(--pop-bg);box-shadow:0 4px 12px #0002}
 .graph.has-hover .mmf-edge-label.chain .mmf-edge-text{display:inline;white-space:normal;overflow-wrap:anywhere}
 .graph-root,.graph-mmf,.graph-ticket{position:absolute;z-index:2;text-align:left;font-size:12px;line-height:1.4;transition:opacity .12s}
 .graph-root{width:150px;height:75.69px;padding:10px 12px;border-radius:10px;background:var(--ink);color:var(--bg);font-weight:600;display:grid;align-content:center;gap:3px;overflow:hidden;overflow-wrap:anywhere}

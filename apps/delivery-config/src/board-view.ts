@@ -4,6 +4,7 @@ import {shouldRereadBoard} from './guide';
 import {GRAPH_GEOMETRY,applyHoverChain,candidateKey,graphSummary,isSummarizedMmf,missingMmfEdges,renderGraph,scrollTargetForNode,ticketLayers,type GraphGroup} from './board-graph';
 import {INBOX_GROUP_ID,buildBoardGroups,isEpicExpanded,renderLeftColumn,type BoardGroups} from './board-side';
 import {renderRightColumn} from './board-detail';
+import {disclosureA11yAttrs} from './a11y';
 
 export {ticketLayers};
 
@@ -32,6 +33,152 @@ export interface BoardHost {
 // 左栏一级入口：仓库下的 Epic，或独立的 Inbox。
 type Group=GraphGroup;
 type Pick={group?:string;map?:string;ticket?:string;candidate?:string};
+type HighlightTarget={map?:string;ticket?:string;candidate?:string};
+
+const NODE_SELECTOR='.graph-ticket,.graph-mmf[data-map],.graph-candidate[data-candidate]';
+const ACTIVE_EDGE_LABEL_SELECTOR='.mmf-edge-label.chain';
+
+const sameTarget=(a?:HighlightTarget,b?:HighlightTarget):boolean=>
+ Boolean(a&&b&&a.map===b.map&&a.ticket===b.ticket&&a.candidate===b.candidate);
+
+function triggerNodeFromElement(el:Element|null):HTMLElement|null {
+ return el?.closest<HTMLElement>(NODE_SELECTOR)??null;
+}
+
+function targetFromNode(node:HTMLElement|null):HighlightTarget|undefined {
+ if(!node)return undefined;
+ if(node.classList.contains('graph-candidate')&&node.dataset.candidate){
+  return {candidate:node.dataset.candidate};
+ }
+ if(!node.dataset.map)return undefined;
+ return node.classList.contains('graph-ticket')&&node.dataset.ticket
+  ?{map:node.dataset.map,ticket:node.dataset.ticket}
+  :{map:node.dataset.map};
+}
+
+// 统一悬停与焦点高亮控制器：支持鼠标悬停、键盘 focusin/focusout、悬浮边标签保活与 Escape 关闭。
+class GraphHighlightController {
+ private pointerTarget:HighlightTarget|undefined;
+ private focusTarget:HighlightTarget|undefined;
+ private dismissedPointer:HighlightTarget|undefined;
+ private dismissedFocus:HighlightTarget|undefined;
+ private activeSource:'pointer'|'focus'|undefined;
+ private lastApplied:HighlightTarget|undefined;
+ constructor(private root:HTMLElement,private getGroup:()=>Group|undefined) {
+  root.addEventListener('mouseover',event=>this.onMouseOver(event));
+  root.addEventListener('mouseout',event=>this.onMouseOut(event));
+  root.addEventListener('focusin',event=>this.onFocusIn(event));
+  root.addEventListener('focusout',event=>this.onFocusOut(event));
+  root.addEventListener('keydown',event=>this.onKeyDown(event));
+  root.ownerDocument.addEventListener('keydown',event=>{
+   if(!this.root.isConnected||this.root.hidden)return;
+   if(this.root.contains(event.target as Node|null))return;
+   this.onKeyDown(event);
+  });
+ }
+ activeTarget():HighlightTarget|undefined {
+  if(this.activeSource==='pointer'&&this.pointerTarget&&!sameTarget(this.pointerTarget,this.dismissedPointer)){
+   return this.pointerTarget;
+  }
+  if(this.activeSource==='focus'&&this.focusTarget&&!sameTarget(this.focusTarget,this.dismissedFocus)){
+   return this.focusTarget;
+  }
+  return undefined;
+ }
+ clear():void {
+  this.pointerTarget=undefined;
+  this.focusTarget=undefined;
+  this.dismissedPointer=undefined;
+  this.dismissedFocus=undefined;
+  this.activeSource=undefined;
+  this.lastApplied=undefined;
+ }
+ reapply():void {
+  const active=this.activeTarget();
+  this.lastApplied=active;
+  if(active)applyHoverChain(this.root,this.getGroup(),active);
+ }
+ private sync():void {
+  const active=this.activeTarget();
+  if(active===undefined&&this.lastApplied===undefined)return;
+  if(sameTarget(active,this.lastApplied))return;
+  this.lastApplied=active;
+  applyHoverChain(this.root,this.getGroup(),active);
+ }
+ private onMouseOver(event:Event):void {
+  const targetEl=event.target as Element|null;
+  if(targetEl?.closest(ACTIVE_EDGE_LABEL_SELECTOR)&&this.pointerTarget)return;
+  const next=targetFromNode(triggerNodeFromElement(targetEl));
+  if(!next)return;
+  if(sameTarget(next,this.dismissedPointer))return;
+  this.dismissedPointer=undefined;
+  this.pointerTarget=next;
+  this.activeSource='pointer';
+  this.sync();
+ }
+ private onMouseOut(event:Event):void {
+  const targetEl=event.target as Element|null;
+  const fromNode=triggerNodeFromElement(targetEl);
+  const fromEdgeLabel=targetEl?.closest<HTMLElement>(ACTIVE_EDGE_LABEL_SELECTOR)??null;
+  if(!fromNode&&!fromEdgeLabel)return;
+  const relatedEl=(event as MouseEvent).relatedTarget as Element|null;
+  if(relatedEl?.closest(ACTIVE_EDGE_LABEL_SELECTOR)&&this.pointerTarget)return;
+  const relatedNode=triggerNodeFromElement(relatedEl);
+  if(fromNode&&relatedNode===fromNode)return;
+  const next=targetFromNode(relatedNode);
+  if(next){
+   if(sameTarget(next,this.dismissedPointer))return;
+   this.dismissedPointer=undefined;
+   this.pointerTarget=next;
+   this.activeSource='pointer';
+   this.sync();
+   return;
+  }
+  this.pointerTarget=undefined;
+  this.dismissedPointer=undefined;
+  if(this.activeSource==='pointer'){
+   this.activeSource=this.focusTarget&&!sameTarget(this.focusTarget,this.dismissedFocus)?'focus':undefined;
+  }
+  this.sync();
+ }
+ private onFocusIn(event:Event):void {
+  const next=targetFromNode(triggerNodeFromElement(event.target as Element|null));
+  if(!next)return;
+  if(sameTarget(next,this.dismissedFocus))return;
+  this.dismissedFocus=undefined;
+  this.focusTarget=next;
+  this.activeSource='focus';
+  this.sync();
+ }
+ private onFocusOut(event:Event):void {
+  const fromNode=triggerNodeFromElement(event.target as Element|null);
+  if(!fromNode)return;
+  const relatedNode=triggerNodeFromElement((event as FocusEvent).relatedTarget as Element|null);
+  if(relatedNode===fromNode)return;
+  const next=targetFromNode(relatedNode);
+  if(next){
+   this.dismissedFocus=undefined;
+   this.focusTarget=next;
+   this.activeSource='focus';
+   this.sync();
+   return;
+  }
+  this.focusTarget=undefined;
+  this.dismissedFocus=undefined;
+  if(this.activeSource==='focus'){
+   this.activeSource=this.pointerTarget&&!sameTarget(this.pointerTarget,this.dismissedPointer)?'pointer':undefined;
+  }
+  this.sync();
+ }
+ private onKeyDown(event:Event):void {
+  if((event as KeyboardEvent).key!=='Escape')return;
+  if(!this.activeTarget())return;
+  if(this.pointerTarget)this.dismissedPointer=this.pointerTarget;
+  if(this.focusTarget)this.dismissedFocus=this.focusTarget;
+  this.activeSource=undefined;
+  this.sync();
+ }
+}
 
 const esc=(s:string)=>s.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));
 
@@ -48,7 +195,7 @@ export class BoardView {
  private currentGroup:Group|undefined;
  private lastGroupId:string|undefined;
  private lastGroups:BoardGroups|undefined;
- private hovered:{map?:string;ticket?:string;candidate?:string}|undefined;
+ private highlight:GraphHighlightController;
  private scrollRequest:'reset'|'selected'|'summary'|'preserve'='reset';
  private expandedEpics=new Map<string,boolean>();
  private expandedSummaries=new Set<string>();
@@ -56,8 +203,7 @@ export class BoardView {
  private inboxOpen=false;
  constructor(private root:HTMLElement,private host:BoardHost) {
   root.addEventListener('click',event=>this.click(event));
-  root.addEventListener('mouseover',event=>this.hover(event));
-  root.addEventListener('mouseout',event=>this.unhover(event));
+  this.highlight=new GraphHighlightController(root,()=>this.currentGroup);
  }
  // T1 启动或从设置返回；T4 重试；T5 回到前台。选择跨读取保留。
  async load() {
@@ -174,39 +320,6 @@ export class BoardView {
   this.pick={group:group.id,map:first?.map,ticket:first?.tickets[0]?.id};
   return {group,mmf:first,ticket:first?.tickets[0]};
  }
- private hoverTarget(el:Element|null):{map?:string;ticket?:string;candidate?:string}|undefined {
-  const node=el?.closest<HTMLElement>('.graph-ticket,.graph-mmf[data-map],.graph-candidate[data-candidate]');
-  if(!node)return undefined;
-  if(node.classList.contains('graph-candidate')&&node.dataset.candidate){
-   return {candidate:node.dataset.candidate};
-  }
-  if(!node.dataset.map)return undefined;
-  return node.classList.contains('graph-ticket')&&node.dataset.ticket
-   ?{map:node.dataset.map,ticket:node.dataset.ticket}
-   :{map:node.dataset.map};
- }
- private hover(event:Event) {
-  const next=this.hoverTarget(event.target as Element|null);
-  if(!next)return;
-  if(this.hovered?.map===next.map&&this.hovered?.ticket===next.ticket&&this.hovered?.candidate===next.candidate)return;
-  this.hovered=next;
-  applyHoverChain(this.root,this.currentGroup,this.hovered);
- }
- private unhover(event:Event) {
-  const from=(event.target as Element|null)?.closest<HTMLElement>('.graph-ticket,.graph-mmf[data-map],.graph-candidate[data-candidate]');
-  if(!from)return;
-  const relatedEl=((event as MouseEvent).relatedTarget as Element|null)?.closest<HTMLElement>('.graph-ticket,.graph-mmf[data-map],.graph-candidate[data-candidate]');
-  if(relatedEl===from)return;
-  const next=this.hoverTarget(relatedEl??null);
-  if(next){
-   this.hovered=next;
-   applyHoverChain(this.root,this.currentGroup,this.hovered);
-   return;
-  }
-  if(!this.hovered)return;
-  this.hovered=undefined;
-  applyHoverChain(this.root,this.currentGroup,undefined);
- }
  private click(event:Event) {
   const target=(event.target as Element).closest<HTMLElement>('[data-board]');
   if(!target)return;
@@ -233,7 +346,7 @@ export class BoardView {
     const picked=current?.mmfs.find(m=>m.map===this.pick.map);
     if(current&&picked&&isSummarizedMmf(current,picked))this.pick={group};
    }else this.expandedSummaries.add(group);
-   this.hovered=undefined;
+   this.highlight.clear();
    this.scrollRequest=opening&&inHeader?'summary':'preserve';
    this.render();
    const selector=inHeader?'.board-summary-toggle':'.graph-summary';
@@ -248,14 +361,14 @@ export class BoardView {
    this.render();
    return;
   }
-  if(action==='group'){this.pick={group};this.hovered=undefined;this.scrollRequest='reset';this.render();return;}
+  if(action==='group'){this.pick={group};this.highlight.clear();this.scrollRequest='reset';this.render();return;}
   if(action==='side-mmf'){
    const selectedGroup=this.lastGroups?.all.find(g=>g.id===group);
    const entry=selectedGroup?.mmfs.find(m=>m.map===map);
    if(selectedGroup&&entry&&isSummarizedMmf(selectedGroup,entry))this.expandedSummaries.add(selectedGroup.id);
    const sameGroup=group===this.pick.group;
    this.pick={group,map,ticket:undefined};
-   this.hovered=undefined;
+   this.highlight.clear();
    this.right=true;
    this.scrollRequest=sameGroup?'selected':'reset';
    this.render();
@@ -269,11 +382,11 @@ export class BoardView {
   const prevCenter=this.root.querySelector<HTMLElement>('.board-center');
   const prevViewport={left:prevCenter?.scrollLeft??0,top:prevCenter?.scrollTop??0,width:prevCenter?.clientWidth??0,height:prevCenter?.clientHeight??0};
   const s=this.state;
-  const toggle=(side:'left'|'right',open:boolean)=>`<button class="plain" data-board="${side}" aria-pressed="${!open}" aria-controls="board-${side}">${open?(side==='left'?copy.收起左栏:copy.收起右栏):(side==='left'?copy.展开左栏:copy.展开右栏)}</button>`;
+  const toggle=(side:'left'|'right',open:boolean)=>`<button class="plain" data-board="${side}" ${disclosureA11yAttrs(open,`board-${side}`)}>${open?(side==='left'?copy.收起左栏:copy.收起右栏):(side==='left'?copy.展开左栏:copy.展开右栏)}</button>`;
   const linearBar=s.kind==='rendered'?this.renderLinearStatus(s.board):'';
   const bar=`<header class="app-bar"><div class="app-brand">Pipeline</div><div class="app-location">${copy.看板}</div>${linearBar}<div class="right">${s.kind==='rendered'?toggle('left',this.left)+toggle('right',this.right):''}<button class="plain" data-board="settings">${copy.设置}</button></div></header>`;
-  if(s.kind==='loading'){this.currentGroup=undefined;this.hovered=undefined;this.root.innerHTML=`${bar}<main class="board-frame"><p class="board-state" role="status">${copy.读取中}</p></main>`;return;}
-  if(s.kind==='failed'){this.currentGroup=undefined;this.hovered=undefined;this.root.innerHTML=`${bar}<main class="board-frame"><div class="board-state board-failed" role="alert"><h2>${copy.读取失败}</h2><p class="board-reason">${esc(s.reason)}</p><button class="primary" data-board="retry">${copy.重试}</button></div></main>`;return;}
+  if(s.kind==='loading'){this.currentGroup=undefined;this.highlight.clear();this.root.innerHTML=`${bar}<main class="board-frame"><p class="board-state" role="status">${copy.读取中}</p></main>`;return;}
+  if(s.kind==='failed'){this.currentGroup=undefined;this.highlight.clear();this.root.innerHTML=`${bar}<main class="board-frame"><div class="board-state board-failed" role="alert"><h2>${copy.读取失败}</h2><p class="board-reason">${esc(s.reason)}</p><button class="primary" data-board="retry">${copy.重试}</button></div></main>`;return;}
   const groups=buildBoardGroups(s.board);
   this.lastGroups=groups;
   const {group,mmf,ticket,candidate}=this.settle(groups.all);
@@ -341,7 +454,7 @@ export class BoardView {
     }
    }
   }
-  if(this.hovered&&!groupChanged)applyHoverChain(this.root,this.currentGroup,this.hovered);
-  else this.hovered=undefined;
+  if(!groupChanged)this.highlight.reapply();
+  else this.highlight.clear();
  }
 }

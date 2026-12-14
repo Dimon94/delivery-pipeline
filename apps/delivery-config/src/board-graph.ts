@@ -1,5 +1,6 @@
 import {isFinishedMmf,type Mmf,type MmfCandidate,type MmfEdge,type Ticket} from './board';
 import {copy,stageLabel,ticketStatusText} from './copy';
+import {safeDomId} from './a11y';
 
 export type GraphGroup={id:string;label:string;url:string|null;mmfs:Mmf[];candidates?:MmfCandidate[];mmfEdges?:MmfEdge[];inbox?:true;linearStatus?:string;hasLinear?:boolean};
 export type NodeRect={x:number;y:number;width:number;height:number};
@@ -372,8 +373,9 @@ export function renderGraph(group:GraphGroup,mmf:Mmf|undefined,ticket:Ticket|und
     labelY=round2((from.midY+to.midY)/2);
    }
    drawnMmfEdges++;
+   const labelId=safeDomId('mmf-edge-label',`${drawnMmfEdges}-${edgeId}`);
    links.push(`<path class="e-mmf-dep kind-${kindCls}" data-mmf-edge="${esc(edgeId)}" data-edge-from="${esc(e.from)}" data-edge-to="${esc(e.to)}" data-edge-kind="${esc(e.kind)}" data-edge-text="${esc(e.text)}" d="${d}" marker-end="url(#mmf-edge-arrow)"><title>${esc(e.kind)} · ${esc(e.text)}</title></path>`);
-   mmfEdgeLabels.push(`<div class="mmf-edge-label kind-${kindCls}" data-mmf-edge-label="${esc(edgeId)}" data-edge-from="${esc(e.from)}" data-edge-to="${esc(e.to)}" data-edge-kind="${esc(e.kind)}" style="left:${labelX}px;top:${labelY}px" title="${esc(e.text)}"><span class="mmf-edge-kind">${esc(e.kind)}</span><span class="mmf-edge-text">${esc(e.text)}</span></div>`);
+   mmfEdgeLabels.push(`<div id="${esc(labelId)}" class="mmf-edge-label kind-${kindCls}" data-mmf-edge-label="${esc(edgeId)}" data-edge-from="${esc(e.from)}" data-edge-to="${esc(e.to)}" data-edge-kind="${esc(e.kind)}" style="left:${labelX}px;top:${labelY}px" title="${esc(e.text)}"><span class="mmf-edge-kind">${esc(e.kind)}</span><span class="mmf-edge-text">${esc(e.text)}</span></div>`);
   }
 
   const arrowDefs=drawnMmfEdges
@@ -392,11 +394,21 @@ export function applyHoverChain(container:Element,group:GraphGroup|undefined,hov
  const mmfs=[...graphEl.querySelectorAll<HTMLElement>('.graph-mmf')];
  const paths=[...graphEl.querySelectorAll<SVGPathElement>('.graph-links path')];
  const edgeLabels=[...graphEl.querySelectorAll<HTMLElement>('.mmf-edge-label')];
+ const clearDescriptions=()=>{
+  for(const el of [...tickets,...mmfs]){el.removeAttribute('aria-describedby');}
+ };
+ const linkDescriptions=(trigger:HTMLElement|undefined)=>{
+  if(!trigger)return;
+  const activeIds=edgeLabels.filter(lbl=>lbl.classList.contains('chain')&&lbl.id).map(lbl=>lbl.id);
+  if(activeIds.length)trigger.setAttribute('aria-describedby',activeIds.join(' '));
+ };
  const clear=()=>{
   graphEl.classList.remove('has-hover');
   for(const el of [...tickets,...mmfs,...paths,...edgeLabels]){el.classList.remove('chain','dimmed');}
+  clearDescriptions();
  };
  if(!hovered||!group){clear();return;}
+ clearDescriptions();
 
  if(hovered.candidate!==undefined){
   const cands=group.candidates??[];
@@ -429,6 +441,7 @@ export function applyHoverChain(container:Element,group:GraphGroup|undefined,hov
    lbl.classList.toggle('chain',active);
    lbl.classList.toggle('dimmed',!active);
   }
+  linkDescriptions(mmfs.find(el=>el.dataset.candidate===hovered.candidate));
   return;
  }
 
@@ -481,4 +494,8 @@ export function applyHoverChain(container:Element,group:GraphGroup|undefined,hov
   lbl.classList.toggle('chain',active);
   lbl.classList.toggle('dimmed',!active);
  }
+ const trigger=isWholeMmf
+  ?mmfs.find(el=>el.dataset.map===hovered.map)
+  :tickets.find(el=>el.dataset.map===hovered.map&&el.dataset.ticket===hovered.ticket);
+ linkDescriptions(trigger);
 }
