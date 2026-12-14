@@ -344,7 +344,7 @@ test('DD-668 visual-fix-2 项9：MMF 快照 halt 非空且命中该票时卡片�
  expect(tkHRule!.style.getPropertyValue('font-size')).toBe('10px');
  expect(tkHRule!.style.getPropertyValue('border-radius')).toBe('4px');
  expect(tkHRule!.style.getPropertyValue('background')||tkHRule!.style.getPropertyValue('background-color')).toContain('var(--red)');
- expect(tkHRule!.style.getPropertyValue('color')).toMatch(/#fff|rgb\(255,\s*255,\s*255\)/i);
+ expect(tkHRule!.style.getPropertyValue('color')).toContain('var(--red-fg)');
 });
 
 test('S2 M1 样本渲染不含候选卡、跨 MMF 边与 Linear 状态标签',()=>{
