@@ -793,3 +793,51 @@ test('P-1 R10 前端节流 60 秒按 attempted_at（含 failed/partial），手�
 
  boxOk90.remove();boxFail30.remove();
 });
+
+test('看板面板开关、队列/票点选与后台 refreshLinear(false) 重绘均保留逻辑焦点',async()=>{
+ const linearSample=JSON.parse(readFileSync(new URL('../../../skills/delivery-pipeline/scripts/board_samples/board-linear.json',import.meta.url),'utf8'));
+ const {BoardView}=await import('./board-view');
+ const stale=structuredClone(linearSample);
+ stale.linear.attempted_at=new Date(Date.now()-120*1000).toISOString();
+ let finishBg!:()=>void;
+ const box=doc.createElement('div');
+ doc.body.append(box);
+ const v=new BoardView(box as unknown as HTMLElement,{
+  read:async()=>stale,
+  refreshLinear:()=>new Promise(r=>{finishBg=()=>r(linearSample);}),
+  openSettings(){},
+ });
+ await v.load();
+
+ // 1. 顶栏左右栏开关点击后焦点留在对应开关按钮
+ const leftToggle=()=>box.querySelector<HTMLButtonElement>('.app-bar [data-board="left"]')!;
+ leftToggle().focus();
+ leftToggle().click();
+ expect(doc.activeElement===leftToggle()).toBe(true);
+ leftToggle().click();
+ expect(doc.activeElement===leftToggle()).toBe(true);
+
+ // 2. 左栏内收起按钮隐藏左栏后，焦点回退到顶栏左栏开关
+ const leftColClose=box.querySelector<HTMLButtonElement>('#board-left .col-close[data-board="left"]')!;
+ leftColClose.focus();
+ leftColClose.click();
+ expect(doc.activeElement===leftToggle()).toBe(true);
+ leftToggle().click();
+
+ // 3. 点选图上票节点后焦点留在同一票节点，且后台 refreshLinear(false) 完成不丢焦点
+ const ticket02=()=>box.querySelector<HTMLButtonElement>('.graph-ticket[data-board="ticket"][data-ticket="02"]')!;
+ ticket02().focus();
+ ticket02().click();
+ expect(doc.activeElement===ticket02()).toBe(true);
+ finishBg();
+ await settle();
+ expect(doc.activeElement===ticket02()).toBe(true);
+
+ // 4. Epic 展开/收起按钮保留焦点
+ const epicToggle=()=>box.querySelector<HTMLButtonElement>('.epic-toggle[data-board="toggle-epic"]')!;
+ epicToggle().focus();
+ epicToggle().click();
+ expect(doc.activeElement===epicToggle()).toBe(true);
+
+ box.remove();
+});

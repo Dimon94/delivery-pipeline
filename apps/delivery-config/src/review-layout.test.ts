@@ -1,4 +1,4 @@
-import {test,expect,describe,beforeEach} from 'bun:test';
+import {test,expect,describe,beforeEach,afterAll} from 'bun:test';
 import {Window} from 'happy-dom';
 import type {Config} from './draft';
 
@@ -379,15 +379,110 @@ test('点外部控件关闭复制列表，焦点留在该控件',()=>{
  expect(doc.querySelector('.apply-popup')).toBeNull();
  expect(doc.activeElement===control).toBe(true);
 });
-test('复制列表 Tab 与 picker 一样关闭，入口 Esc 也关闭，controls 仅在展开存在',()=>{
+test('复制列表 Tab 与 Shift+Tab 在选项与按钮间顺序移动并循环，Esc 关闭并恢复焦点，controls 仅在展开存在',()=>{
  const trigger=()=>doc.querySelector<HTMLButtonElement>('button[data-apply-from="work.planning"]')!;
+ const press=(el:Element,key:string,shiftKey=false)=>el.dispatchEvent(new win.KeyboardEvent('keydown',{key,shiftKey,bubbles:true,cancelable:true}));
  expect(trigger().hasAttribute('aria-controls')).toBe(false);
+ // 先改 planning 模型使目标勾选且 #apply-primary 可用
+ click('button[data-path="work.planning"][data-field="model"]');
+ click('[data-source="junbo"]');click(`[data-model="${target}"]`);
  trigger().click();
- doc.querySelector('.apply-popup input')!.dispatchEvent(new win.KeyboardEvent('keydown',{key:'Tab',bubbles:true,cancelable:true}));
- expect(doc.querySelector('.apply-popup')).toBeNull();expect(doc.activeElement===trigger()).toBe(true);
+ expect(trigger().getAttribute('aria-controls')).toBe('apply-targets');
+ const checkboxes=[...doc.querySelectorAll<HTMLInputElement>('.apply-popup input[type="checkbox"]')];
+ const cancelBtn=doc.querySelector<HTMLButtonElement>('#cancel-apply')!;
+ const applyBtn=doc.querySelector<HTMLButtonElement>('#apply-primary')!;
+ expect(checkboxes.length).toBe(4);
+ expect(applyBtn.disabled).toBe(false);
+ expect(doc.activeElement===checkboxes[0]).toBe(true);
+ // Tab 依次经过所有复选框 -> #cancel-apply -> #apply-primary -> 循环回首项
+ for(let i=1;i<checkboxes.length;i++){
+  press(doc.activeElement!,'Tab');
+  expect(doc.querySelector('.apply-popup')).not.toBeNull();
+  expect(doc.activeElement===checkboxes[i]).toBe(true);
+ }
+ press(doc.activeElement!,'Tab');
+ expect(doc.activeElement===cancelBtn).toBe(true);
+ press(doc.activeElement!,'Tab');
+ expect(doc.activeElement===applyBtn).toBe(true);
+ press(doc.activeElement!,'Tab');
+ expect(doc.activeElement===checkboxes[0]).toBe(true);
+ // Shift+Tab 逆序循环
+ press(doc.activeElement!,'Tab',true);
+ expect(doc.activeElement===applyBtn).toBe(true);
+ press(doc.activeElement!,'Tab',true);
+ expect(doc.activeElement===cancelBtn).toBe(true);
+ // Escape 关闭并恢复焦点到触发按钮
+ press(doc.activeElement!,'Escape');
+ expect(doc.querySelector('.apply-popup')).toBeNull();
+ expect(doc.activeElement===trigger()).toBe(true);
  expect(trigger().hasAttribute('aria-controls')).toBe(false);
+ // 入口 Esc 也关闭
  trigger().click();trigger().focus();trigger().dispatchEvent(new win.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
  expect(doc.querySelector('.apply-popup')).toBeNull();
+ click('#undo');
+});
+test('差异面板为原生 dialog，具备模态语义、初始焦点、Esc/cancel 关闭回焦与背景 inert',()=>{
+ click('button[data-path="work.frontend"][data-field="model"]');
+ click('[data-source="junbo"]');click(`[data-model="${target}"]`);
+ const diffBtn=()=>doc.querySelector<HTMLButtonElement>('#diff')!;
+ diffBtn().focus();
+ diffBtn().click();
+ const dialog=doc.querySelector<HTMLDialogElement>('dialog.diff-panel')!;
+ expect(dialog).not.toBeNull();
+ expect(dialog.tagName).toBe('DIALOG');
+ expect(dialog.hasAttribute('open')).toBe(true);
+ expect(dialog.getAttribute('aria-modal')).toBe('true');
+ const titleId=dialog.getAttribute('aria-labelledby');
+ expect(titleId).toBeTruthy();
+ expect(doc.getElementById(titleId!)?.textContent).toBe('核对修改');
+ expect(doc.querySelector('#settings-view')!.contains(dialog)).toBe(false);
+ expect(doc.querySelector('#settings-view')!.hasAttribute('inert')).toBe(true);
+ expect(doc.activeElement===dialog.querySelector('#back')).toBe(true);
+ // Tab 在 #back 和 #save 间循环
+ doc.activeElement!.dispatchEvent(new win.KeyboardEvent('keydown',{key:'Tab',bubbles:true,cancelable:true}));
+ expect(doc.activeElement===dialog.querySelector('#save')).toBe(true);
+ doc.activeElement!.dispatchEvent(new win.KeyboardEvent('keydown',{key:'Tab',bubbles:true,cancelable:true}));
+ expect(doc.activeElement===dialog.querySelector('#back')).toBe(true);
+ // Escape 关闭并回到 #diff
+ dialog.dispatchEvent(new win.KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));
+ expect(doc.querySelector('dialog.diff-panel')).toBeNull();
+ expect(doc.querySelector('#settings-view')!.hasAttribute('inert')).toBe(false);
+ expect(doc.activeElement===diffBtn()).toBe(true);
+ // 原生 cancel 事件也关闭并回到 #diff
+ diffBtn().click();
+ const dialog2=doc.querySelector<HTMLDialogElement>('dialog.diff-panel')!;
+ dialog2.dispatchEvent(new win.Event('cancel',{cancelable:true}));
+ expect(doc.querySelector('dialog.diff-panel')).toBeNull();
+ expect(doc.activeElement===diffBtn()).toBe(true);
+ // 点击返回按钮也关闭并回到 #diff
+ diffBtn().click();
+ click('#back');
+ expect(doc.querySelector('dialog.diff-panel')).toBeNull();
+ expect(doc.activeElement===diffBtn()).toBe(true);
+ click('#undo');
+});
+test('设置页交互与后台 probe 重绘保留当前控件焦点',async()=>{
+ const helpBtn=()=>doc.querySelector<HTMLButtonElement>('#help')!;
+ helpBtn().focus();
+ helpBtn().click();
+ expect(doc.activeElement===helpBtn()).toBe(true);
+ helpBtn().click();
+ expect(doc.activeElement===helpBtn()).toBe(true);
+ const queueBtn=()=>doc.querySelector<HTMLButtonElement>('button[data-queue="work.planning"]')!;
+ queueBtn().focus();
+ holdProbe=true;
+ click('#refresh');
+ // 把焦点移到队列按钮上，等后台 probe 完成重绘
+ queueBtn().focus();
+ pendingProbe!({request_id:pendingId,observed_at:'now',gateway:{status:'ok'},sources:{pi:{status:'ok'}},capabilities:{pi:{binary:true,models}}});
+ await new Promise(r=>setTimeout(r,20));
+ holdProbe=false;
+ expect(doc.activeElement===queueBtn()).toBe(true);
+ // 编辑 select 后焦点保留在同一个 select
+ const effortSel=()=>doc.querySelector<HTMLSelectElement>('select[data-path="work.design"][data-field="effort"]')!;
+ effortSel().focus();
+ effortSel().dispatchEvent(new win.Event('change',{bubbles:true}));
+ expect(doc.activeElement===effortSel()).toBe(true);
 });
 test('拒绝提示随重绘保留，点另一入口或成功复制后清除',async()=>{
  models={[b.model]:['high']};click('#refresh');await new Promise(r=>setTimeout(r,20));
@@ -468,5 +563,9 @@ describe('备用与候选设为主用及顺位重设计',()=>{
   expect(doc.querySelector(`button[data-path="${p}"][data-field="model"]`)!.textContent).toBe('GPT 6.1 Sol · 自动路由');
   expect(doc.querySelector(`button[data-path="${p}.candidates.0"][data-field="model"]`)!.textContent).toBe('Claude Opus 5.5 · 自动路由');
   click('#undo');
+ });
+ afterAll(()=>{
+  if(doc.querySelector('[data-work="planning"][data-action="add"]'))click('[data-queue="work.planning"]');
+  if(doc.querySelector(`[data-review="${p}"][data-action="add"]`))click(`[data-queue="${p}"]`);
  });
 });
