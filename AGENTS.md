@@ -17,7 +17,7 @@ Canonical 核心链路是 repo://skills/delivery-pipeline/,由五个平级 trans
 
 <constraints>
 Canonical 核心链路保持 runtime-neutral:owner 以 name + absolute SKILL.md path + runtime-specific invocation label 三字段传递;核心链路正文不写 Codex `$name` 或 Claude plugin locator。Runtime-specific transport 内容与其壳/helper 共置;`codex-thread` 只存在于 delivery-pipeline-codex-app 树;Herdr pane transport 只存在于 delivery-pipeline-herdr 树;T3 工具调用只存在于 delivery-pipeline-t3code 树;Lody 工具调用只存在于 delivery-pipeline-lody 树。
-提交前必跑 `python3 scripts/validate.py`;pre-commit hook 与 CI(.github/workflows/validate.yml)强制执行。
+提交前必跑 `python3 scripts/validate.py`（pre-commit hook 与 CI `.github/workflows/validate.yml` 的 `bundle` job 强制执行）。修改 `apps/delivery-config` 时，另在 `apps/delivery-config` 目录运行 `bun install --frozen-lockfile`、`bun run typecheck`、`bun test`、`bun run build:web` 与 `go test ./...`，与 CI 的 `config-web`、`config-host` job 保持一致。
 Git 只 stage 语义相关路径,不用 git add .。
 提交、推送、建 PR 需要用户明确要求。
 合回方式：本地集成。验证通过的任务分支在本地 rebase 后快进合入 `main`；用户要求推送时直接 `git push origin main`，不建 PR，不 force push。
@@ -28,7 +28,7 @@ Issue 归 Linear `Dawn` 团队（`DD`），代码、PR 和 CI 归 GitHub `Dimon9
 </forge>
 
 <done_definition>
-完成前说明触达坐标、实际改动、验证命令和结果。validate.py 必须绿。
+完成前说明触达坐标、实际改动、验证命令和结果。`validate.py` 必须绿；涉及 `apps/delivery-config` 时上述 Bun 与 Go 检查也必须绿。
 修复缺陷时,同一最小检查必须先失败后通过。
 </done_definition>
 
