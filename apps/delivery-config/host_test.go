@@ -864,7 +864,7 @@ s=importlib.util.spec_from_file_location('m',sys.argv[1]);m=importlib.util.modul
 c=m.migrate_document(m.valid_fixture())[0]
 c['model_families']={}
 a=dict(agent='pi',model='gpt-6.1-sol',effort='high');b=dict(agent='pi',model='claude-opus-5-5',effort='high')
-for task in ('design','frontend','backend'):c['work'][task]={**a,'fallbacks':[]}
+for task in c['work']:c['work'][task]={**c['work'][task],**a,'fallbacks':[]}
 for axis in c['review']['whole-change']:c['review']['whole-change'][axis]={**a,'candidates':[]}
 c['review']['whole-change']['standards']['candidates']=[b]
 e=dict(request_id='test',observed_at='now',sources={'pi':{'status':'ok'}},capabilities={'pi':{'binary':True,'models':{a['model']:['high'],b['model']:['high']}}})
