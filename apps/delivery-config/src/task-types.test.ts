@@ -117,6 +117,137 @@ test('设置页 UI：新增纯文本任务类型、自由删除至仅剩一项�
  }
 });
 
+test('task-dialog 与 group-dialog 原生 dialog 语义、切换下拉保焦、Esc/取消回焦与后台 probe 保护', async()=>{
+ const win=new Window(),doc=win.document;
+ const initial=makeV10Config();
+ let holdProbe=false;
+ let pendingProbe:((v:unknown)=>void)|undefined;
+ let pendingId='';
+ const call=async(name:string,...args:unknown[])=>{
+  if(name==='Host.AppInfo')return {config_path:'/tmp/dd686-a11y.json',config_kind:'test'};
+  if(name==='Host.ReadConfig')return {file_state:'ready',config:structuredClone(initial),base_hash:'h1',cells:{}};
+  if(name==='Host.ProbeCapabilities'){
+   if(holdProbe)return new Promise(resolve=>{pendingProbe=resolve;pendingId=String(args[0]);});
+   return {
+    request_id:args[0],
+    observed_at:'now',
+    gateway:{status:'ok'},
+    sources:{pi:{status:'ok',next_step:''}},
+    capabilities:{pi:{binary:true,models:{'magpie/auto/gpt-6.1-sol':['low','high'],'magpie/auto/claude-opus-5-5':['medium','high']}}},
+   };
+  }
+  throw Error(name);
+ };
+ Object.assign(globalThis,{window:win,document:doc,navigator:win.navigator,mygo:{call}});
+ doc.body.innerHTML='<div id="app"></div>';
+ try {
+  await import('./main?dialog-a11y');
+  await new Promise(r=>setTimeout(r,30));
+  const click=(sel:string)=>{const el=doc.querySelector<HTMLButtonElement>(sel);expect(el).not.toBeNull();el!.click();};
+  const settingsView=()=>doc.querySelector<HTMLElement>('#settings-view')!;
+
+  // 1. task-dialog (add): 原生 dialog、aria-modal、aria-labelledby、初始焦点、agent/model 变更保焦、Esc 回焦
+  const addTaskBtn=()=>doc.querySelector<HTMLButtonElement>('#add-task-type')!;
+  addTaskBtn().focus();
+  addTaskBtn().click();
+  const taskDlg=doc.querySelector<HTMLDialogElement>('dialog.task-dialog')!;
+  expect(taskDlg).not.toBeNull();
+  expect(taskDlg.tagName).toBe('DIALOG');
+  expect(taskDlg.hasAttribute('open')).toBe(true);
+  expect(taskDlg.getAttribute('aria-modal')).toBe('true');
+  expect(doc.getElementById(taskDlg.getAttribute('aria-labelledby')!)?.textContent).toBe('新增任务类型');
+  expect(settingsView().contains(taskDlg)).toBe(false);
+  expect(settingsView().hasAttribute('inert')).toBe(true);
+  expect(doc.activeElement===taskDlg.querySelector('[data-task-field="id"]')).toBe(true);
+
+  const taskAgent=taskDlg.querySelector<HTMLSelectElement>('[data-task-field="agent"]')!;
+  taskAgent.focus();
+  taskAgent.value='pi';
+  taskAgent.dispatchEvent(new win.Event('change',{bubbles:true}));
+  expect(doc.activeElement===taskDlg.querySelector('[data-task-field="agent"]')).toBe(true);
+
+  const taskModel=taskDlg.querySelector<HTMLSelectElement>('[data-task-field="model"]')!;
+  taskModel.focus();
+  taskModel.value='magpie/auto/gpt-6.1-sol';
+  taskModel.dispatchEvent(new win.Event('change',{bubbles:true}));
+  expect(doc.activeElement===taskDlg.querySelector('[data-task-field="model"]')).toBe(true);
+
+  // 后台 probe 完成不销毁已打开的 dialog 且不丢失焦点
+  const labelInput=taskDlg.querySelector<HTMLInputElement>('[data-task-field="label"]')!;
+  labelInput.focus();
+  holdProbe=true;
+  doc.querySelector<HTMLButtonElement>('#refresh')!.click();
+  pendingProbe!({
+   request_id:pendingId,
+   observed_at:'now',
+   gateway:{status:'ok'},
+   sources:{pi:{status:'ok',next_step:''}},
+   capabilities:{pi:{binary:true,models:{'magpie/auto/gpt-6.1-sol':['low','high'],'magpie/auto/claude-opus-5-5':['medium','high']}}},
+  });
+  await new Promise(r=>setTimeout(r,20));
+  holdProbe=false;
+  expect(doc.querySelector('dialog.task-dialog')===taskDlg).toBe(true);
+  expect(doc.activeElement===taskDlg.querySelector('[data-task-field="label"]')).toBe(true);
+
+  taskDlg.dispatchEvent(new win.KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));
+  expect(doc.querySelector('dialog.task-dialog')).toBeNull();
+  expect(settingsView().hasAttribute('inert')).toBe(false);
+  expect(doc.activeElement===addTaskBtn()).toBe(true);
+
+  // 2. task-dialog (edit): 跳过 disabled id 聚焦 label，点取消回到编辑按钮
+  const editPlanning=()=>doc.querySelector<HTMLButtonElement>('button[data-edit-task="planning"]')!;
+  editPlanning().focus();
+  editPlanning().click();
+  const editDlg=doc.querySelector<HTMLDialogElement>('dialog.task-dialog')!;
+  expect(doc.activeElement===editDlg.querySelector('[data-task-field="label"]')).toBe(true);
+  click('#cancel-task-dialog');
+  expect(doc.querySelector('dialog.task-dialog')).toBeNull();
+  expect(doc.activeElement===editPlanning()).toBe(true);
+
+  // 3. group-dialog (add & edit): 原生 dialog、agent/model 切换保焦、cancel 事件回焦
+  const addGroupBtn=()=>doc.querySelector<HTMLButtonElement>('#add-group')!;
+  addGroupBtn().focus();
+  addGroupBtn().click();
+  const groupDlg=doc.querySelector<HTMLDialogElement>('dialog.task-dialog')!;
+  expect(groupDlg.tagName).toBe('DIALOG');
+  expect(groupDlg.getAttribute('aria-modal')).toBe('true');
+  expect(doc.getElementById(groupDlg.getAttribute('aria-labelledby')!)?.textContent).toBe('新增模型组');
+  expect(doc.activeElement===groupDlg.querySelector('[data-group-field="id"]')).toBe(true);
+
+  const gAgent=groupDlg.querySelector<HTMLSelectElement>('[data-group-field="agent"]')!;
+  gAgent.focus();
+  gAgent.value='pi';
+  gAgent.dispatchEvent(new win.Event('change',{bubbles:true}));
+  expect(doc.activeElement===groupDlg.querySelector('[data-group-field="agent"]')).toBe(true);
+
+  const gModel=groupDlg.querySelector<HTMLSelectElement>('[data-group-field="model"]')!;
+  gModel.focus();
+  gModel.value='magpie/auto/claude-opus-5-5';
+  gModel.dispatchEvent(new win.Event('change',{bubbles:true}));
+  expect(doc.activeElement===groupDlg.querySelector('[data-group-field="model"]')).toBe(true);
+
+  // 填写并提交新增一个模型组，再测编辑模型组 cancel 回焦
+  const gId=groupDlg.querySelector<HTMLInputElement>('[data-group-field="id"]')!;
+  gId.value='pool-a';gId.dispatchEvent(new win.Event('input',{bubbles:true}));
+  const gLabel=groupDlg.querySelector<HTMLInputElement>('[data-group-field="label"]')!;
+  gLabel.value='主力池';gLabel.dispatchEvent(new win.Event('input',{bubbles:true}));
+  click('#submit-group-dialog');
+  expect(doc.querySelector('dialog.task-dialog')).toBeNull();
+  expect(doc.activeElement===addGroupBtn()).toBe(true);
+
+  const editGroupBtn=()=>doc.querySelector<HTMLButtonElement>('button[data-edit-group="pool-a"]')!;
+  editGroupBtn().focus();
+  editGroupBtn().click();
+  const editGroupDlg=doc.querySelector<HTMLDialogElement>('dialog.task-dialog')!;
+  expect(doc.activeElement===editGroupDlg.querySelector('[data-group-field="label"]')).toBe(true);
+  editGroupDlg.dispatchEvent(new win.Event('cancel',{cancelable:true}));
+  expect(doc.querySelector('dialog.task-dialog')).toBeNull();
+  expect(doc.activeElement===editGroupBtn()).toBe(true);
+ } finally {
+  await win.happyDOM.close();
+ }
+});
+
 test('v8/v9 升级候选补齐 label/hint 并移除 purpose',()=>{
  const v8:Config={
   version:8,

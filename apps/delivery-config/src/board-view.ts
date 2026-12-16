@@ -4,6 +4,7 @@ import {shouldRereadBoard} from './guide';
 import {GRAPH_GEOMETRY,applyHoverChain,candidateKey,graphSummary,isSummarizedMmf,missingMmfEdges,renderGraph,scrollTargetForNode,ticketLayers,type GraphGroup} from './board-graph';
 import {INBOX_GROUP_ID,buildBoardGroups,isEpicExpanded,renderLeftColumn,type BoardGroups} from './board-side';
 import {renderRightColumn} from './board-detail';
+import {captureFocusSnapshot,restoreFocusSnapshot} from './focus-preserve';
 
 export {ticketLayers};
 
@@ -266,14 +267,15 @@ export class BoardView {
   if(action==='mmf'||action==='ticket'){this.pick={group:this.pick.group,map,ticket};this.right=true;this.scrollRequest='selected';this.render();}
  }
  render() {
+  const focusSnap=captureFocusSnapshot(this.root);
   const prevCenter=this.root.querySelector<HTMLElement>('.board-center');
   const prevViewport={left:prevCenter?.scrollLeft??0,top:prevCenter?.scrollTop??0,width:prevCenter?.clientWidth??0,height:prevCenter?.clientHeight??0};
   const s=this.state;
   const toggle=(side:'left'|'right',open:boolean)=>`<button class="plain" data-board="${side}" aria-pressed="${!open}" aria-controls="board-${side}">${open?(side==='left'?copy.收起左栏:copy.收起右栏):(side==='left'?copy.展开左栏:copy.展开右栏)}</button>`;
   const linearBar=s.kind==='rendered'?this.renderLinearStatus(s.board):'';
   const bar=`<header class="app-bar"><div class="app-brand">Pipeline</div><div class="app-location">${copy.看板}</div>${linearBar}<div class="right">${s.kind==='rendered'?toggle('left',this.left)+toggle('right',this.right):''}<button class="plain" data-board="settings">${copy.设置}</button></div></header>`;
-  if(s.kind==='loading'){this.currentGroup=undefined;this.hovered=undefined;this.root.innerHTML=`${bar}<main class="board-frame"><p class="board-state" role="status">${copy.读取中}</p></main>`;return;}
-  if(s.kind==='failed'){this.currentGroup=undefined;this.hovered=undefined;this.root.innerHTML=`${bar}<main class="board-frame"><div class="board-state board-failed" role="alert"><h2>${copy.读取失败}</h2><p class="board-reason">${esc(s.reason)}</p><button class="primary" data-board="retry">${copy.重试}</button></div></main>`;return;}
+  if(s.kind==='loading'){this.currentGroup=undefined;this.hovered=undefined;this.root.innerHTML=`${bar}<main class="board-frame"><p class="board-state" role="status">${copy.读取中}</p></main>`;restoreFocusSnapshot(this.root,focusSnap);return;}
+  if(s.kind==='failed'){this.currentGroup=undefined;this.hovered=undefined;this.root.innerHTML=`${bar}<main class="board-frame"><div class="board-state board-failed" role="alert"><h2>${copy.读取失败}</h2><p class="board-reason">${esc(s.reason)}</p><button class="primary" data-board="retry">${copy.重试}</button></div></main>`;restoreFocusSnapshot(this.root,focusSnap);return;}
   const groups=buildBoardGroups(s.board);
   this.lastGroups=groups;
   const {group,mmf,ticket,candidate}=this.settle(groups.all);
@@ -343,5 +345,6 @@ export class BoardView {
   }
   if(this.hovered&&!groupChanged)applyHoverChain(this.root,this.currentGroup,this.hovered);
   else this.hovered=undefined;
+  restoreFocusSnapshot(this.root,focusSnap);
  }
 }

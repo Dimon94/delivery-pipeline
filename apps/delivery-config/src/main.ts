@@ -5,6 +5,8 @@ import {agentLabel,effortChangedText,modelSummary,modelLabel,toolOffText,bannerT
 import './style.css';
 import {guide,shouldRereadOnFocus,type GuideInput} from './guide';
 import {BoardView} from './board-view';
+import {ModalDialogController,trapTabKey,type ModalDialogSpec} from './dialog-a11y';
+import {captureFocusSnapshot,restoreFocusSnapshot,selectorForElement} from './focus-preserve';
 
 import {budgetKeys,defaultBudget,type BudgetKey,Draft,settleProbe,cell,agentIds,GROUP_ROUTINGS,isGroupRef,type GroupRouting,type GroupValidationError,type TaskTypeValidationError,type EffortChange,type Cell,type ModelTriple,type Config,type Evidence,type ItemStatus,type ApplyRefusal} from './draft';
 import {Editor,type Snapshot,type Outcome} from './editor';
@@ -31,15 +33,18 @@ const openGroups=new Set<string>();
 let probeCounter=0;
 // 设置页与看板各占一个容器；启动先进看板（DD-668 T1），设置页照常读取，只是先隐藏。
 const shell = document.querySelector<HTMLDivElement>('#app')!;
-shell.innerHTML='<div id="settings-view" hidden></div><div id="board-view"></div>';
+shell.innerHTML='<div id="settings-view" hidden></div><div id="board-view"></div><div id="dialog-host"></div>';
 const app = shell.querySelector<HTMLDivElement>('#settings-view')!;
+const dialogHost = shell.querySelector<HTMLDivElement>('#dialog-host')!;
+const modalDialogs = new ModalDialogController(dialogHost, app);
+let restoreModalFocus = false;
 const board = new BoardView(shell.querySelector<HTMLDivElement>('#board-view')!,{
  read:()=>mygo.call<unknown>('Host.ReadBoard'),
  refreshLinear:(manual:boolean)=>mygo.call<unknown>('Host.RefreshBoardLinear',manual),
  openSettings:()=>{board.show(false);app.hidden=false;},
  openLink:(target:string)=>mygo.call<void>('Host.OpenLocalFile',target),
 });
-function backToBoard(){app.hidden=true;board.show(true);void board.load();}
+function backToBoard(){closePicker(false,false);closeApply();modalDialogs.close();app.hidden=true;board.show(true);void board.load();}
 let snapshot: Snapshot | undefined;
 let message = copy.正在读取本机设置;
 let help = false;
@@ -206,7 +211,7 @@ async function syncModels() {
  if(draft.changes().length){message=copy.同步前处理修改;render();return;}
  if(draft.config.version!==11){message=copy.同步需迁移;render();return;}
  const owner=draft,id=`sync-${Date.now()}-${++probeCounter}`;
- closePicker();closeApply();effortNote=undefined;message='';
+ closePicker(false,false);closeApply();effortNote=undefined;message='';
  owner.beginProbe(id);render();
  try {
   const result=await mygo.call<{evidence:Evidence;preview:{config:Config;unresolved:string[]}}>('Host.PreviewSync',owner.snapshot,id);
@@ -216,6 +221,7 @@ async function syncModels() {
    owner.config=config;
    const pending=unresolved.map(p=>pathLabel(p.replace(/^groups\./,'group.')));
    message=pending.length?`${pending.length} ${copy.同步未解决} ${pending.join('、')}`:owner.changes().length?'':copy.同步无变化;
+   if(owner.changes().length){taskDialog=undefined;groupDialog=undefined;modalDialogs.setReturnFocus('#sync');}
    editor.preview(true);
   }
  } catch {
@@ -238,8 +244,8 @@ function guideCard() {
  const g=guide(guideInput,appInfo);
  return `<section class="card guide-card" aria-label="${copy.配置处理引导}"><h2>${escape(g.title)}</h2><p class="guide-detail">${escape(g.detail)}</p><h3>${copy.影响}</h3><p>${escape(g.impact)}</p><h3>${copy.下一步}</h3><p>${escape(g.next)}</p>${g.instruction?`<label for="guide-instruction">${copy.给AI助手的指令}</label><textarea id="guide-instruction" readonly>${escape(g.instruction)}</textarea>`:''}<div class="guide-actions">${g.instruction?`<button class="primary" id="copy-guide">${copy.复制指令}</button>`:''}<button class="plain" id="guide-reload" ${reading?'disabled':''}>${copy.重新读取}</button>${g.instruction?'<span id="copy-status" role="status"></span>':''}</div></section>`;
 }
-function taskDialogMarkup(locked:boolean) {
- if(!taskDialog||!draft||locked||reading)return '';
+function taskDialogSpec(locked:boolean):ModalDialogSpec|null {
+ if(!taskDialog||!draft||locked||reading)return null;
  const dialog=taskDialog;
  const isAdd=dialog.mode==='add';
  const title=isAdd?copy.新增任务类型:copy.编辑任务类型;
@@ -253,10 +259,57 @@ function taskDialogMarkup(locked:boolean) {
   tripleFields=`<label class="task-dialog-field"><span>${copy.运行工具}</span><select data-task-field="agent" ${canPick?'':'disabled'}><option value="" ${!dialog.agent?'selected':''}>${copy.请选择}</option>${agentIds.map(a=>`<option value="${a}" ${dialog.agent===a?'selected':''} ${!enabledAgents.includes(a)?'disabled':''}>${escape(toolLabel(a))}</option>`).join('')}</select></label><label class="task-dialog-field"><span>${copy.模型}</span><select data-task-field="model" ${canPick&&models.length?'':'disabled'}><option value="" ${!dialog.model?'selected':''}>${copy.请选择}</option>${models.map(m=>`<option value="${escape(m)}" ${dialog.model===m?'selected':''}>${escape(modelLabel(m))}</option>`).join('')}</select></label><label class="task-dialog-field"><span>${copy.思考程度}</span><select data-task-field="effort" ${canPick&&efforts.length?'':'disabled'}><option value="" ${!dialog.effort?'selected':''}>${copy.请选择}</option>${efforts.map(e=>`<option value="${escape(e)}" ${dialog.effort===e?'selected':''}>${escape(effortLabel(e))}</option>`).join('')}</select></label>`;
  }
  const err=dialog.error?`<p class="task-dialog-error" role="alert">${escape(taskTypeErrorText(dialog.error))}</p>`:'';
- return `<section class="task-dialog" role="dialog" aria-label="${escape(title)}"><h2>${escape(title)}</h2><div class="task-dialog-fields"><label class="task-dialog-field"><span>${copy.任务类型ID}</span><input data-task-field="id" value="${escape(dialog.id)}" placeholder="${escape(copy.任务类型ID示例)}" ${isAdd?'':'disabled'}></label><label class="task-dialog-field"><span>${copy.显示名称}</span><input data-task-field="label" value="${escape(dialog.label)}"></label><label class="task-dialog-field"><span>${copy.选用提示}</span><input data-task-field="hint" value="${escape(dialog.hint)}" placeholder="${escape(copy.选用提示示例)}"></label>${tripleFields}</div>${err}<div class="task-dialog-actions"><button class="plain" id="cancel-task-dialog">${copy.取消}</button><button class="primary" id="submit-task-dialog">${isAdd?copy.添加:copy.保存}</button></div></section>`;
+ const html=`<h2 id="task-dialog-title">${escape(title)}</h2><div class="task-dialog-fields"><label class="task-dialog-field"><span>${copy.任务类型ID}</span><input data-task-field="id" value="${escape(dialog.id)}" placeholder="${escape(copy.任务类型ID示例)}" ${isAdd?'':'disabled'}></label><label class="task-dialog-field"><span>${copy.显示名称}</span><input data-task-field="label" value="${escape(dialog.label)}"></label><label class="task-dialog-field"><span>${copy.选用提示}</span><input data-task-field="hint" value="${escape(dialog.hint)}" placeholder="${escape(copy.选用提示示例)}"></label>${tripleFields}</div>${err}<div class="task-dialog-actions"><button class="plain" id="cancel-task-dialog">${copy.取消}</button><button class="primary" id="submit-task-dialog">${isAdd?copy.添加:copy.保存}</button></div>`;
+ const dismiss=()=>{taskDialog=undefined;restoreModalFocus=true;render();};
+ return {
+  key:`task:${dialog.mode}:${isAdd?'new':dialog.id}`,
+  className:'task-dialog',
+  labelledBy:'task-dialog-title',
+  html,
+  onDismiss:dismiss,
+  onBind:el=>{
+   el.querySelector('#cancel-task-dialog')?.addEventListener('click',dismiss);
+   el.querySelectorAll<HTMLInputElement|HTMLSelectElement>('[data-task-field]').forEach(input=>{
+    const field=input.dataset.taskField!;
+    if(input.tagName==='INPUT'){
+     input.addEventListener('input',()=>{
+      if(!taskDialog)return;
+      if(field==='id'&&taskDialog.mode==='add')taskDialog.id=input.value;
+      else if(field==='label')taskDialog.label=input.value;
+      else if(field==='hint')taskDialog.hint=input.value;
+     });
+    } else {
+     input.addEventListener('change',()=>{
+      if(!taskDialog)return;
+      if(taskDialog.mode==='add'){
+       if(field==='agent'){taskDialog.agent=input.value;taskDialog.model='';taskDialog.effort='';render();}
+       else if(field==='model'){
+        taskDialog.model=input.value;
+        const efforts=draft?.evidence?.capabilities[taskDialog.agent]?.models[taskDialog.model]||[];
+        taskDialog.effort=efforts[0]||'';
+        render();
+       } else if(field==='effort'){taskDialog.effort=input.value;}
+      }
+     });
+    }
+   });
+   el.querySelector('#submit-task-dialog')?.addEventListener('click',()=>{
+    if(!taskDialog||!draft)return;
+    if(taskDialog.mode==='add'){
+     const res=draft.addTaskType({id:taskDialog.id,label:taskDialog.label,hint:taskDialog.hint,agent:taskDialog.agent,model:taskDialog.model,effort:taskDialog.effort});
+     if(!res.ok){taskDialog.error=res.error;render();return;}
+     saved='';effortNote=undefined;taskDialog=undefined;restoreModalFocus=true;render();
+    } else {
+     const res=draft.updateTaskTypeMeta(taskDialog.id,{label:taskDialog.label,hint:taskDialog.hint});
+     if(!res.ok){taskDialog.error=res.error;render();return;}
+     saved='';effortNote=undefined;taskDialog=undefined;restoreModalFocus=true;render();
+    }
+   });
+  },
+ };
 }
-function groupDialogMarkup(locked:boolean) {
- if(!groupDialog||!draft||locked||reading)return '';
+function groupDialogSpec(locked:boolean):ModalDialogSpec|null {
+ if(!groupDialog||!draft||locked||reading)return null;
  const dialog=groupDialog;
  const isAdd=dialog.mode==='add';
  const title=isAdd?copy.新增模型组:copy.编辑模型组;
@@ -271,7 +324,72 @@ function groupDialogMarkup(locked:boolean) {
   tripleFields=`<label class="task-dialog-field"><span>${copy.运行工具}</span><select data-group-field="agent" ${canPick?'':'disabled'}><option value="" ${!dialog.agent?'selected':''}>${copy.请选择}</option>${agentIds.map(a=>`<option value="${a}" ${dialog.agent===a?'selected':''} ${!enabledAgents.includes(a)?'disabled':''}>${escape(toolLabel(a))}</option>`).join('')}</select></label><label class="task-dialog-field"><span>${copy.模型}</span><select data-group-field="model" ${canPick&&models.length?'':'disabled'}><option value="" ${!dialog.model?'selected':''}>${copy.请选择}</option>${models.map(m=>`<option value="${escape(m)}" ${dialog.model===m?'selected':''}>${escape(modelLabel(m))}</option>`).join('')}</select></label><label class="task-dialog-field"><span>${copy.思考程度}</span><select data-group-field="effort" ${canPick&&efforts.length?'':'disabled'}><option value="" ${!dialog.effort?'selected':''}>${copy.请选择}</option>${efforts.map(e=>`<option value="${escape(e)}" ${dialog.effort===e?'selected':''}>${escape(effortLabel(e))}</option>`).join('')}</select></label>`;
  }
  const err=dialog.error?`<p class="task-dialog-error" role="alert">${escape(groupErrorText(dialog.error))}</p>`:'';
- return `<section class="task-dialog" role="dialog" aria-label="${escape(title)}"><h2>${escape(title)}</h2><div class="task-dialog-fields"><label class="task-dialog-field"><span>${copy.模型组ID}</span><input data-group-field="id" value="${escape(dialog.id)}" placeholder="${escape(copy.模型组ID示例)}" ${isAdd?'':'disabled'}></label><label class="task-dialog-field"><span>${copy.显示名称}</span><input data-group-field="label" value="${escape(dialog.label)}"></label><label class="task-dialog-field"><span>${copy.路由策略}</span><select data-group-field="routing">${routingOpts}</select></label>${tripleFields}</div>${err}<div class="task-dialog-actions"><button class="plain" id="cancel-group-dialog">${copy.取消}</button><button class="primary" id="submit-group-dialog">${isAdd?copy.添加:copy.保存}</button></div></section>`;
+ const html=`<h2 id="group-dialog-title">${escape(title)}</h2><div class="task-dialog-fields"><label class="task-dialog-field"><span>${copy.模型组ID}</span><input data-group-field="id" value="${escape(dialog.id)}" placeholder="${escape(copy.模型组ID示例)}" ${isAdd?'':'disabled'}></label><label class="task-dialog-field"><span>${copy.显示名称}</span><input data-group-field="label" value="${escape(dialog.label)}"></label><label class="task-dialog-field"><span>${copy.路由策略}</span><select data-group-field="routing">${routingOpts}</select></label>${tripleFields}</div>${err}<div class="task-dialog-actions"><button class="plain" id="cancel-group-dialog">${copy.取消}</button><button class="primary" id="submit-group-dialog">${isAdd?copy.添加:copy.保存}</button></div>`;
+ const dismiss=()=>{groupDialog=undefined;restoreModalFocus=true;render();};
+ return {
+  key:`group:${dialog.mode}:${isAdd?'new':dialog.id}`,
+  className:'task-dialog',
+  labelledBy:'group-dialog-title',
+  html,
+  onDismiss:dismiss,
+  onBind:el=>{
+   el.querySelector('#cancel-group-dialog')?.addEventListener('click',dismiss);
+   el.querySelectorAll<HTMLInputElement|HTMLSelectElement>('[data-group-field]').forEach(input=>{
+    const field=input.dataset.groupField!;
+    if(input.tagName==='INPUT'){
+     input.addEventListener('input',()=>{
+      if(!groupDialog)return;
+      if(field==='id'&&groupDialog.mode==='add')groupDialog.id=input.value;
+      else if(field==='label')groupDialog.label=input.value;
+     });
+    } else {
+     input.addEventListener('change',()=>{
+      if(!groupDialog)return;
+      if(field==='routing'){groupDialog.routing=input.value as GroupRouting;return;}
+      if(groupDialog.mode==='add'){
+       if(field==='agent'){groupDialog.agent=input.value;groupDialog.model='';groupDialog.effort='';render();}
+       else if(field==='model'){
+        groupDialog.model=input.value;
+        const efforts=draft?.evidence?.capabilities[groupDialog.agent]?.models[groupDialog.model]||[];
+        groupDialog.effort=efforts[0]||'';
+        render();
+       } else if(field==='effort'){groupDialog.effort=input.value;}
+      }
+     });
+    }
+   });
+   el.querySelector('#submit-group-dialog')?.addEventListener('click',()=>{
+    if(!groupDialog||!draft)return;
+    if(groupDialog.mode==='add'){
+     const members=groupDialog.agent&&groupDialog.model&&groupDialog.effort?[{agent:groupDialog.agent,model:groupDialog.model,effort:groupDialog.effort}]:[];
+     const res=draft.addGroup({id:groupDialog.id,label:groupDialog.label,routing:groupDialog.routing,members});
+     if(!res.ok){groupDialog.error=res.error;render();return;}
+     openGroups.add(groupDialog.id);
+     saved='';effortNote=undefined;groupDialog=undefined;restoreModalFocus=true;render();
+    } else {
+     const res=draft.updateGroup(groupDialog.id,{label:groupDialog.label,routing:groupDialog.routing});
+     if(!res.ok){groupDialog.error=res.error;render();return;}
+     saved='';effortNote=undefined;groupDialog=undefined;restoreModalFocus=true;render();
+    }
+   });
+  },
+ };
+}
+function diffDialogSpec(reviewing:boolean,syncPreview:boolean):ModalDialogSpec|null {
+ if(!reviewing||!draft)return null;
+ const html=`<h2 id="diff-dialog-title">${copy.核对修改}</h2>${syncPreview&&message?`<p>${escape(message)}</p>`:''}${draft.changes().map(p=>`<article><h3>${escape(pathLabel(p))}</h3><p>${copy.原来}${escape(changeSummary(draft!.snapshot,p))}</p><p>${copy.现在}${escape(changeSummary(draft!.config,p))}</p></article>`).join('')}<p>${diffVerdict(draft.valid())}。${copy.确认后保存保存期间不能继续修改}</p><button class="plain" id="back">${syncPreview?copy.取消同步:copy.返回继续修改}</button><button class="primary" id="save" ${draft.valid()?'':'disabled'}>${copy.确认保存设置}</button>`;
+ const dismiss=()=>{if(syncPreview)message='';editor?.back();restoreModalFocus=true;render();};
+ return {
+  key:'diff-panel',
+  className:'diff-panel',
+  labelledBy:'diff-dialog-title',
+  html,
+  onDismiss:dismiss,
+  onBind:el=>{
+   el.querySelector('#back')?.addEventListener('click',dismiss);
+   el.querySelector('#save')?.addEventListener('click',save);
+  },
+ };
 }
 function groupsSectionMarkup(locked:boolean) {
  if(!draft)return '';
@@ -297,12 +415,13 @@ function groupsSectionMarkup(locked:boolean) {
 }
 function render() {
  schedulePreview();
+ const focusSnap=captureFocusSnapshot(app);
  const kind=editor?.state.kind;
  const locked=kind==='saving'||kind==='conflict'||kind==='uncertain'||kind==='preview';
  const reviewing=kind==='preview';
- const syncPreview=editor?.state.kind==='preview'&&editor.state.sync;
+ const syncPreview=Boolean(editor?.state.kind==='preview'&&editor.state.sync);
  const config = draft?.config || null;
- if(diagnosing){const diagEvidence=draft?.evidence?`<h2>${copy.核对结果}</h2><pre data-diagnostic="evidence">${escape(JSON.stringify({gateway:draft.evidence.gateway,sources:draft.evidence.sources},null,2))}</pre>`:'';app.innerHTML=`<main class="frame"><h1>${copy.独立诊断}</h1><p>${copy.此页包含配置工具的机器结果不会修改配置}</p><pre>${escape(JSON.stringify(diagnostic??snapshot,null,2))}</pre>${diagEvidence}<button id="close-diagnostic">${copy.返回设置}</button></main>`;document.querySelector('#close-diagnostic')!.addEventListener('click',()=>{diagnosing=false;render();});return;}
+ if(diagnosing){modalDialogs.close();const diagEvidence=draft?.evidence?`<h2>${copy.核对结果}</h2><pre data-diagnostic="evidence">${escape(JSON.stringify({gateway:draft.evidence.gateway,sources:draft.evidence.sources},null,2))}</pre>`:'';app.innerHTML=`<main class="frame"><h1>${copy.独立诊断}</h1><p>${copy.此页包含配置工具的机器结果不会修改配置}</p><pre>${escape(JSON.stringify(diagnostic??snapshot,null,2))}</pre>${diagEvidence}<button id="close-diagnostic">${copy.返回设置}</button></main>`;document.querySelector('#close-diagnostic')!.addEventListener('click',()=>{diagnosing=false;render();});restoreFocusSnapshot(app,focusSnap);return;}
  const workIds=draft?.workIds()||[];
  const totalPaths=draft?.allPaths().length||0;
  const workRows=config?workIds.map(name=>{
@@ -326,14 +445,16 @@ function render() {
  }).join(''):'';
  const modeKeys=config?Object.keys(config.modes):[];
 
- app.innerHTML = `<header class="app-bar"><div class="app-brand">Pipeline</div><div class="app-location">${copy.设置模型设置}</div><div class="right"><button class="plain" id="btn-back-board">${copy.返回看板}</button><button class="plain" id="help">${copy.使用说明}</button></div></header><main class="frame"><div class="page-title"><div><h1>${copy.模型设置}</h1><p>${copy.调整每种工作使用的AI核对差异后保存}</p></div>${appInfoLoaded?`<span class="instance${isTestConfig(appInfo)?' test-config':''}" title="${escape(instanceTitle(appInfo))}">${escape(instanceLabel(appInfo))}</span>`:''}</div>${help?`<aside class="help-panel"><h2>${copy.使用说明}</h2><p>${copy.每行是一种工作依次显示运行工具模型和思考程度}</p><p>${copy.点模型格搜索或按来源选择备用会在主模型启动失败时依次接替}</p><p>${copy.改好后点击查看差异确认后保存新任务会使用新设置指定预设的任务和正}</p><p>${copy.遇到问题先按页面提示处理也可点击重新核对或打开诊断把结果交给AI}</p></aside>`:''}${guideCard()}${(!guideInput||reading)&&banner()?`<div class="notice${draft?.check.kind==='checked'||draft?.check.kind==='checking'||reading||kind==='saving'?' calm':''}" role="status">${escape(banner())}</div>`:''}${saved?`<div class="notice success" role="status">${escape(saved)}</div>`:''}${draft&&draft.attention()?`<div class="notice attention" role="status">${draft.attention()} ${copy.项设置需要处理其余} ${totalPaths-draft.attention()} ${copy.项可以正常使用}</div>`:''}${editor&&'retained' in editor.state&&editor.state.retained?`<aside class="notice"><h2>${copy.请人工核对后重新选择}</h2><p>${copy.当前页面以最新设置为起点上次修改仅供参考请逐项重新选择再查看差异}</p>${(editor.state.retained.changes()).map(p=>`<p>${escape(pathLabel(p))}：${copy.上次修改} ${escape(changeSummary((editor!.state as Extract<import('./editor').State,{kind:'draft'|'preview'}>).retained!.config,p))}；${copy.最新} ${escape(changeSummary(draft!.snapshot,p))}</p>`).join('')}</aside>`:''}${kind==='conflict'||kind==='uncertain'?`<aside class="notice"><h2>${kind==='conflict'?copy.设置已在别处更新:copy.保存结果待确认}</h2><p>${copy.修改还在请检查当前设置并人工核对不会自动重试或回滚}</p><button id="recover" ${reading?'disabled':''}>${kind==='conflict'?copy.读取最新设置并核对:copy.检查当前保存结果}</button></aside>`:''}${config?`<section class="work-section"><div class="section-label"><div><h2>${copy.工作模型}</h2><p>${copy.每种工作的当前设置}</p></div><div><button class="plain" id="sync">${copy.同步最新模型}</button><button class="plain" id="add-task-type" ${locked||reading?'disabled':''}>＋ ${copy.新增任务类型}</button></div></div><div class="card"><div class="table-head"><span>${copy.工作}</span><div class="fields"><span>${copy.运行工具}</span><span>${copy.模型}</span><span>${copy.思考程度}</span></div></div>${workRows}</div></section>${groupsSectionMarkup(locked)}<section class="review-section"><div class="section-label"><h2>${copy.结果检查}</h2><p>${copy.分别检查代码写法和需求完成情况}</p></div><div class="card"><div class="table-head"><span>${copy.检查}</span><div class="fields"><span>${copy.运行工具}</span><span>${copy.模型}</span><span>${copy.思考程度}</span></div></div>${['implementation','whole-change'].map((scope,i)=>`<section class="review-stage"><h3>${i?copy.整体交付:copy.实施结果} · ${i?copy.合并前看整体:copy.每张票写完后}</h3>${['standards','spec'].map(axis=>{const path=`review.${scope}.${axis}`;return `<div class="task-row ${rowClass(path)}"><span class="task-label"><span>${axis==='standards'?copy.代码规范:copy.需求符合度}<small class="task-hint">${axis==='standards'?copy.写法是否合规:copy.是否做到Spec的要求}</small>${queueChip(path)}</span></span>${fields(config.review[scope]![axis]!,path)}${foot(path,config.review[scope]![axis]!,takeoverText(path))}</div>${previewField(path)}${queueFields(config,path)}`;}).join('')}</section>`).join('')}</div></section>${budgetSection(config, Boolean(locked || reading || draft?.check.kind === 'checking'))}<details class="card read-only"><summary>${copy.其他设置仅查看}</summary><div class="readonly-body"><p class="compact-note">${copy.由初始化助手维护}${modeKeys.length} ${copy.组预设仅在任务明确指定时使用}</p>${modeKeys.length?`<div class="readonly-presets">${modeKeys.map(name=>`<div class="readonly-preset"><span class="preset-name">${escape(name)}</span></div>`).join('')}</div>`:`<p class="compact-note">${copy.没有命名预设}</p>`}</div></details>`:''}<footer class="footer"><span class="footer-status">${config?`${draft!.changes().length} ${copy.项修改待确认}`:copy.请按页面提示完成设置}</span>${config?`<button class="plain" id="refresh" ${draft!.check.kind==='checking'?'disabled':''}>${copy.重新核对}</button><button class="plain" id="undo" ${!draft!.changes().length?'disabled':''}>${copy.撤销修改}</button><button class="primary" id="diff" ${!draft!.changes().length?'disabled':''}>${copy.查看差异}</button>`:''}<button class="plain" id="reload" ${reading?'disabled':''}>${copy.重新读取}</button><button class="text-button" id="diagnostic">${copy.打开诊断}</button></footer>${taskDialogMarkup(locked)}${groupDialogMarkup(locked)}${reviewing&&draft?`<section class="diff-panel" role="dialog" aria-label="${copy.查看差异}"><h2>${copy.核对修改}</h2>${syncPreview&&message?`<p>${escape(message)}</p>`:''}${draft.changes().map(p=>`<article><h3>${escape(pathLabel(p))}</h3><p>${copy.原来}${escape(changeSummary(draft!.snapshot,p))}</p><p>${copy.现在}${escape(changeSummary(draft!.config,p))}</p></article>`).join('')}<p>${diffVerdict(draft.valid())}。${copy.确认后保存保存期间不能继续修改}</p><button class="plain" id="back">${syncPreview?copy.取消同步:copy.返回继续修改}</button><button class="primary" id="save" ${draft.valid()?'':'disabled'}>${copy.确认保存设置}</button></section>`:''}</main>`;
+ app.innerHTML = `<header class="app-bar"><div class="app-brand">Pipeline</div><div class="app-location">${copy.设置模型设置}</div><div class="right"><button class="plain" id="btn-back-board">${copy.返回看板}</button><button class="plain" id="help">${copy.使用说明}</button></div></header><main class="frame"><div class="page-title"><div><h1>${copy.模型设置}</h1><p>${copy.调整每种工作使用的AI核对差异后保存}</p></div>${appInfoLoaded?`<span class="instance${isTestConfig(appInfo)?' test-config':''}" title="${escape(instanceTitle(appInfo))}">${escape(instanceLabel(appInfo))}</span>`:''}</div>${help?`<aside class="help-panel"><h2>${copy.使用说明}</h2><p>${copy.每行是一种工作依次显示运行工具模型和思考程度}</p><p>${copy.点模型格搜索或按来源选择备用会在主模型启动失败时依次接替}</p><p>${copy.改好后点击查看差异确认后保存新任务会使用新设置指定预设的任务和正}</p><p>${copy.遇到问题先按页面提示处理也可点击重新核对或打开诊断把结果交给AI}</p></aside>`:''}${guideCard()}${(!guideInput||reading)&&banner()?`<div class="notice${draft?.check.kind==='checked'||draft?.check.kind==='checking'||reading||kind==='saving'?' calm':''}" role="status">${escape(banner())}</div>`:''}${saved?`<div class="notice success" role="status">${escape(saved)}</div>`:''}${draft&&draft.attention()?`<div class="notice attention" role="status">${draft.attention()} ${copy.项设置需要处理其余} ${totalPaths-draft.attention()} ${copy.项可以正常使用}</div>`:''}${editor&&'retained' in editor.state&&editor.state.retained?`<aside class="notice"><h2>${copy.请人工核对后重新选择}</h2><p>${copy.当前页面以最新设置为起点上次修改仅供参考请逐项重新选择再查看差异}</p>${(editor.state.retained.changes()).map(p=>`<p>${escape(pathLabel(p))}：${copy.上次修改} ${escape(changeSummary((editor!.state as Extract<import('./editor').State,{kind:'draft'|'preview'}>).retained!.config,p))}；${copy.最新} ${escape(changeSummary(draft!.snapshot,p))}</p>`).join('')}</aside>`:''}${kind==='conflict'||kind==='uncertain'?`<aside class="notice"><h2>${kind==='conflict'?copy.设置已在别处更新:copy.保存结果待确认}</h2><p>${copy.修改还在请检查当前设置并人工核对不会自动重试或回滚}</p><button id="recover" ${reading?'disabled':''}>${kind==='conflict'?copy.读取最新设置并核对:copy.检查当前保存结果}</button></aside>`:''}${config?`<section class="work-section"><div class="section-label"><div><h2>${copy.工作模型}</h2><p>${copy.每种工作的当前设置}</p></div><div><button class="plain" id="sync">${copy.同步最新模型}</button><button class="plain" id="add-task-type" ${locked||reading?'disabled':''}>＋ ${copy.新增任务类型}</button></div></div><div class="card"><div class="table-head"><span>${copy.工作}</span><div class="fields"><span>${copy.运行工具}</span><span>${copy.模型}</span><span>${copy.思考程度}</span></div></div>${workRows}</div></section>${groupsSectionMarkup(locked)}<section class="review-section"><div class="section-label"><h2>${copy.结果检查}</h2><p>${copy.分别检查代码写法和需求完成情况}</p></div><div class="card"><div class="table-head"><span>${copy.检查}</span><div class="fields"><span>${copy.运行工具}</span><span>${copy.模型}</span><span>${copy.思考程度}</span></div></div>${['implementation','whole-change'].map((scope,i)=>`<section class="review-stage"><h3>${i?copy.整体交付:copy.实施结果} · ${i?copy.合并前看整体:copy.每张票写完后}</h3>${['standards','spec'].map(axis=>{const path=`review.${scope}.${axis}`;return `<div class="task-row ${rowClass(path)}"><span class="task-label"><span>${axis==='standards'?copy.代码规范:copy.需求符合度}<small class="task-hint">${axis==='standards'?copy.写法是否合规:copy.是否做到Spec的要求}</small>${queueChip(path)}</span></span>${fields(config.review[scope]![axis]!,path)}${foot(path,config.review[scope]![axis]!,takeoverText(path))}</div>${previewField(path)}${queueFields(config,path)}`;}).join('')}</section>`).join('')}</div></section>${budgetSection(config, Boolean(locked || reading || draft?.check.kind === 'checking'))}<details class="card read-only"><summary>${copy.其他设置仅查看}</summary><div class="readonly-body"><p class="compact-note">${copy.由初始化助手维护}${modeKeys.length} ${copy.组预设仅在任务明确指定时使用}</p>${modeKeys.length?`<div class="readonly-presets">${modeKeys.map(name=>`<div class="readonly-preset"><span class="preset-name">${escape(name)}</span></div>`).join('')}</div>`:`<p class="compact-note">${copy.没有命名预设}</p>`}</div></details>`:''}<footer class="footer"><span class="footer-status">${config?`${draft!.changes().length} ${copy.项修改待确认}`:copy.请按页面提示完成设置}</span>${config?`<button class="plain" id="refresh" ${draft!.check.kind==='checking'?'disabled':''}>${copy.重新核对}</button><button class="plain" id="undo" ${!draft!.changes().length?'disabled':''}>${copy.撤销修改}</button><button class="primary" id="diff" ${!draft!.changes().length?'disabled':''}>${copy.查看差异}</button>`:''}<button class="plain" id="reload" ${reading?'disabled':''}>${copy.重新读取}</button><button class="text-button" id="diagnostic">${copy.打开诊断}</button></footer></main>`;
  document.querySelector('#add-task-type')?.addEventListener('click',()=>{
-  closePicker();closeApply();
+  closePicker(false,false);closeApply();groupDialog=undefined;
+  modalDialogs.setReturnFocus('#add-task-type');
   taskDialog={mode:'add',id:'',label:'',hint:'',agent:'',model:'',effort:''};
   render();
  });
  document.querySelectorAll<HTMLButtonElement>('button[data-edit-task]').forEach(button=>button.addEventListener('click',()=>{
-  closePicker();closeApply();
+  closePicker(false,false);closeApply();groupDialog=undefined;
+  modalDialogs.setReturnFocus(selectorForElement(button));
   const id=button.dataset.editTask!,meta=draft!.taskMeta(id);
   taskDialog={mode:'edit',id,label:meta.label,hint:meta.hint};
   render();
@@ -343,50 +464,15 @@ function render() {
   const res=draft!.removeTaskType(id);
   if(res.ok){saved='';effortNote=undefined;openQueues.delete(`work.${id}`);render();}
  }));
- document.querySelector('#cancel-task-dialog')?.addEventListener('click',()=>{taskDialog=undefined;render();});
- document.querySelectorAll<HTMLInputElement|HTMLSelectElement>('[data-task-field]').forEach(el=>{
-  const field=el.dataset.taskField!;
-  if(el.tagName==='INPUT'){
-   el.addEventListener('input',()=>{
-    if(!taskDialog)return;
-    if(field==='id'&&taskDialog.mode==='add')taskDialog.id=el.value;
-    else if(field==='label')taskDialog.label=el.value;
-    else if(field==='hint')taskDialog.hint=el.value;
-   });
-  } else {
-   el.addEventListener('change',()=>{
-    if(!taskDialog)return;
-    if(taskDialog.mode==='add'){
-     if(field==='agent'){taskDialog.agent=el.value;taskDialog.model='';taskDialog.effort='';render();}
-     else if(field==='model'){
-      taskDialog.model=el.value;
-      const efforts=draft?.evidence?.capabilities[taskDialog.agent]?.models[taskDialog.model]||[];
-      taskDialog.effort=efforts[0]||'';
-      render();
-     } else if(field==='effort'){taskDialog.effort=el.value;}
-    }
-   });
-  }
- });
- document.querySelector('#submit-task-dialog')?.addEventListener('click',()=>{
-  if(!taskDialog||!draft)return;
-  if(taskDialog.mode==='add'){
-   const res=draft.addTaskType({id:taskDialog.id,label:taskDialog.label,hint:taskDialog.hint,agent:taskDialog.agent,model:taskDialog.model,effort:taskDialog.effort});
-   if(!res.ok){taskDialog.error=res.error;render();return;}
-   saved='';effortNote=undefined;taskDialog=undefined;render();
-  } else {
-   const res=draft.updateTaskTypeMeta(taskDialog.id,{label:taskDialog.label,hint:taskDialog.hint});
-   if(!res.ok){taskDialog.error=res.error;render();return;}
-   saved='';effortNote=undefined;taskDialog=undefined;render();
-  }
- });
  document.querySelector('#add-group')?.addEventListener('click',()=>{
-  closePicker();closeApply();taskDialog=undefined;
+  closePicker(false,false);closeApply();taskDialog=undefined;
+  modalDialogs.setReturnFocus('#add-group');
   groupDialog={mode:'add',id:'',label:'',routing:'order',agent:'',model:'',effort:''};
   render();
  });
  document.querySelectorAll<HTMLButtonElement>('button[data-edit-group]').forEach(btn=>btn.addEventListener('click',()=>{
-  closePicker();closeApply();taskDialog=undefined;
+  closePicker(false,false);closeApply();taskDialog=undefined;
+  modalDialogs.setReturnFocus(selectorForElement(btn));
   const id=btn.dataset.editGroup!,g=draft!.groups()[id]!;
   groupDialog={mode:'edit',id,label:g.label,routing:g.routing};
   render();
@@ -414,45 +500,6 @@ function render() {
   draft!.bindTaskGroup(taskId,sel.value||null);
   saved='';effortNote=undefined;render();
  }));
- document.querySelector('#cancel-group-dialog')?.addEventListener('click',()=>{groupDialog=undefined;render();});
- document.querySelectorAll<HTMLInputElement|HTMLSelectElement>('[data-group-field]').forEach(el=>{
-  const field=el.dataset.groupField!;
-  if(el.tagName==='INPUT'){
-   el.addEventListener('input',()=>{
-    if(!groupDialog)return;
-    if(field==='id'&&groupDialog.mode==='add')groupDialog.id=el.value;
-    else if(field==='label')groupDialog.label=el.value;
-   });
-  } else {
-   el.addEventListener('change',()=>{
-    if(!groupDialog)return;
-    if(field==='routing'){groupDialog.routing=el.value as GroupRouting;return;}
-    if(groupDialog.mode==='add'){
-     if(field==='agent'){groupDialog.agent=el.value;groupDialog.model='';groupDialog.effort='';render();}
-     else if(field==='model'){
-      groupDialog.model=el.value;
-      const efforts=draft?.evidence?.capabilities[groupDialog.agent]?.models[groupDialog.model]||[];
-      groupDialog.effort=efforts[0]||'';
-      render();
-     } else if(field==='effort'){groupDialog.effort=el.value;}
-    }
-   });
-  }
- });
- document.querySelector('#submit-group-dialog')?.addEventListener('click',()=>{
-  if(!groupDialog||!draft)return;
-  if(groupDialog.mode==='add'){
-   const members=groupDialog.agent&&groupDialog.model&&groupDialog.effort?[{agent:groupDialog.agent,model:groupDialog.model,effort:groupDialog.effort}]:[];
-   const res=draft.addGroup({id:groupDialog.id,label:groupDialog.label,routing:groupDialog.routing,members});
-   if(!res.ok){groupDialog.error=res.error;render();return;}
-   openGroups.add(groupDialog.id);
-   saved='';effortNote=undefined;groupDialog=undefined;render();
-  } else {
-   const res=draft.updateGroup(groupDialog.id,{label:groupDialog.label,routing:groupDialog.routing});
-   if(!res.ok){groupDialog.error=res.error;render();return;}
-   saved='';effortNote=undefined;groupDialog=undefined;render();
-  }
- });
  document.querySelectorAll<HTMLInputElement>('input[data-budget]').forEach(input=>input.addEventListener('input',()=>{
  draft!.setBudget(input.dataset.budget as BudgetKey,input.valueAsNumber);
  const changed=draft!.changes().length;
@@ -482,10 +529,8 @@ function render() {
  const target=document.querySelector<HTMLButtonElement|HTMLSelectElement>(`[data-path="${button.dataset.focus}"][data-field="${button.dataset.field}"]`);
  if(target&&!target.disabled){target.focus();if(target.tagName==='BUTTON')target.click();else try{(target as HTMLSelectElement).showPicker();}catch{}}
  }));
- document.querySelector('#undo')?.addEventListener('click',()=>{saved='';effortNote=undefined;taskDialog=undefined;draft!.undo();editor?.back();message=copy.修改已撤销已恢复读取时的设置;render();});
- document.querySelector('#diff')?.addEventListener('click',()=>{taskDialog=undefined;editor?.preview();render();});
- document.querySelector('#back')?.addEventListener('click',()=>{if(syncPreview)message='';editor?.back();render();});
- document.querySelector('#save')?.addEventListener('click',save);
+ document.querySelector('#undo')?.addEventListener('click',()=>{saved='';effortNote=undefined;taskDialog=undefined;groupDialog=undefined;draft!.undo();editor?.back();message=copy.修改已撤销已恢复读取时的设置;render();});
+ document.querySelector('#diff')?.addEventListener('click',()=>{closePicker(false,false);closeApply();taskDialog=undefined;groupDialog=undefined;modalDialogs.setReturnFocus('#diff');editor?.preview();render();});
  document.querySelector('#recover')?.addEventListener('click',recover);
  document.querySelectorAll<HTMLButtonElement>('button[data-review],button[data-work]').forEach(button=>{
   if(locked||reading||(button.dataset.action==='add'&&!draft?.canEdit().addToQueue)){button.disabled=true;return;}
@@ -521,6 +566,11 @@ function render() {
  if(locked||reading||!draft?.canEdit().select)document.querySelectorAll<HTMLSelectElement>('select[data-path]').forEach(el=>el.disabled=true);
  if(locked||checking||reading){for(const id of ['sync','refresh','undo','diff','reload']){const el=document.querySelector<HTMLButtonElement>('#'+id);if(el)el.disabled=true;}}
  document.querySelectorAll<HTMLSelectElement>('select[data-path]').forEach(select=>select.addEventListener('change',()=>{saved='';effortNote=draft!.select(select.dataset.path!,select.dataset.field as keyof ModelTriple,select.value);render();}));
+ restoreFocusSnapshot(app,focusSnap);
+ const modalSpec=taskDialogSpec(locked)??groupDialogSpec(locked)??diffDialogSpec(reviewing,syncPreview);
+ const shouldRestore=restoreModalFocus;
+ restoreModalFocus=false;
+ modalDialogs.sync(modalSpec,{restoreFocus:shouldRestore});
 }
 function showApplyRefusal(from:string,reason:ApplyRefusal) {
  applyNotice={from,reason};render();
@@ -540,7 +590,7 @@ function renderApply(focus=false) {
  if(editor?.state.kind!=='draft'){closeApply();return;}
  const {from,selected}=applying,source=cell(draft.config,from);
  const popup=document.createElement('div');popup.className='popup apply-popup';popup.id='apply-targets';popup.setAttribute('role','dialog');popup.setAttribute('aria-label',copy.复制到其他工作);
- popup.addEventListener('keydown',event=>{if(event.key==='Escape'||event.key==='Tab'){event.preventDefault();closeApply(true);}});
+ popup.addEventListener('keydown',event=>{if(event.key==='Escape'){event.preventDefault();closeApply(true);}else if(event.key==='Tab'){trapTabKey(popup,event);}});
  popup.innerHTML=`<div class="apply-targets">${draft.applyTargets(from).map(t=>`<label><input type="checkbox" data-apply-target="${t.path}" ${selected.has(t.path)?'checked':''}><span>${escape(applyTargetText({name:pathLabel(t.path),now:summary(cell(draft!.config,t.path)),next:summary(source),same:t.same}))}</span></label>`).join('')}</div><div class="apply-actions"><button id="cancel-apply">${copy.取消}</button><button class="primary" id="apply-primary" ${selected.size?'':'disabled'}>${copy.应用}</button></div>`;
  popup.querySelectorAll<HTMLInputElement>('input').forEach(input=>input.addEventListener('change',()=>{
  if(input.checked)selected.add(input.dataset.applyTarget!);else selected.delete(input.dataset.applyTarget!);
@@ -561,15 +611,16 @@ function renderApply(focus=false) {
  if(focus)popup.querySelector<HTMLInputElement>('input')?.focus();
  else if(focused)popup.querySelector<HTMLElement>(`[data-apply-target="${focused}"],#${focused.replaceAll('.','\\.')}`)?.focus();
 }
-function closePicker(update=false) {
+function closePicker(update=false,restoreFocus=true) {
  const path=picker?.path;picker=undefined;
  document.querySelector('.model-popup')?.remove();
  if(update)render();
  const button=document.querySelector<HTMLButtonElement>(`button[data-path="${path}"][data-field="model"]`);
- button?.setAttribute('aria-expanded','false');button?.focus();
+ button?.setAttribute('aria-expanded','false');
+ if(restoreFocus)button?.focus();
 }
 function renderPicker() {
- if(editor&&editor.state.kind!=='draft'){closePicker();return;}
+ if(editor&&editor.state.kind!=='draft'){closePicker(false,false);return;}
  if(!picker||!draft){document.querySelector('.model-popup')?.remove();return;}
  const {path,query,source}=picker,c=cell(draft.config,path);
  const button=document.querySelector<HTMLButtonElement>(`button[data-path="${path}"][data-field="model"]`);
@@ -663,7 +714,7 @@ function disableReload(disabled:boolean) {
 }
 async function read(automatic=false) {
  const previous=guideInput&&appInfoLoaded?guide(guideInput,appInfo):undefined;
- reading=true; saved='';effortNote=undefined;taskDialog=undefined;
+ reading=true; saved='';effortNote=undefined;taskDialog=undefined;groupDialog=undefined;
  // 自动读取保留卡片 DOM，复制提示、焦点和文字选区不受影响。
  if(automatic)disableReload(true);
  else {message=copy.正在读取本机设置;render();}
