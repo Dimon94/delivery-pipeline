@@ -1,20 +1,20 @@
 # 模型任务路由
 
-本文件定义核心链路如何消费配置并启动 worker。配置 schema（version 5、任务类型、
+本文件定义核心链路如何消费配置并启动 worker。配置 schema（CLI version 11、自由 work 目录、groups、
 命名 mode 覆盖预设、review 矩阵、transport 必需集）的唯一权威是
 `model-config-schema.md`；各 transport 壳共用同一 schema，调度细节在各壳内。
 
 ## 配置实例与验证
 
-CLI 实例路径：`~/.config/delivery-pipeline/model-roles.json`，version 5，由
-`delivery-pipeline-setup` 写入并 readback。旧 version 2/3/4 配置不再被直接消费：dispatch 遇到
+CLI 实例路径：`~/.config/delivery-pipeline/model-roles.json`，version 11，由
+`delivery-pipeline-setup` 写入并 readback。兼容读取 v6–v10。旧 version 2/3/4/5 配置不再被直接消费：dispatch 遇到
 旧版本时阻塞并运行 `scripts/model_config.py migrate`（机械迁移）或重跑 setup。结构验证：
 
 ```bash
 scripts/model_config.py validate ~/.config/delivery-pipeline/model-roles.json
 ```
 
-CLI 实例必需 `work` 中的 `planning`、`design`、`frontend`、`backend`、`testing` 与完整
+CLI v11 的 `work` 至少有一项，五个模板类型可自由增删。顶层要求 `groups`（可为空）与完整
 review 矩阵；entry 与 review 轴的 agent 属于 `pi|codex|claude|antigravity`；CLI 实例禁止
 `default_mode`。除结构外，所有 startup（含非实现任务
 的一次启动）都要求当前 capability evidence：binary 存在、model/effort 命中实时探测；
@@ -26,7 +26,10 @@ review 矩阵；entry 与 review 轴的 agent 属于 `pi|codex|claude|antigravit
 任务类型与 output mode。当前 coordinator 会话不属于任何 work 项；它使用启动时已经选择的
 agent/model，`work.coordinator` 若定义仅作推荐观测。
 
-lane 直接使用 work 项的 `{agent, model, effort}` 单轮直跑。ticket 或 map 显式点名 `modes`
+内联 work 使用主选与有序 fallbacks。绑定组的工作按 routing 展开启用成员和嵌套引用，冻结本次主选与备用。缺失任务或无可用成员时阻塞。
+维护模型时按 `../../delivery-pipeline-setup/SKILL.md` 的「同步最新模型」执行 probe、sync-preview、确认、重新采证和 configure --sync-latest 读回。同步只影响新分派，不改 modes、轮换状态或已冻结的计划。
+
+output_mode=commit 且 ticket 或 map 显式点名 `modes`
 中的命名预设时，用该 mode 对应 lane agent 的 `direct` 组整体覆盖；mode 缺该 agent 计划即阻塞。
 解析出的 mode 名（默认 none）、source、agent、model、effort 冻结到 packet 和 lane registry，
 再启动 worker。旧票据遗留的 `staged`/`direct` 字面值不是合法 mode 名，遇到即阻塞并要求用户
@@ -47,7 +50,7 @@ setup/dispatch 可把实时探测归一化为 `{ "pi|codex|claude|antigravity": 
 registry 后必须用 `verify_overlay` 精确 readback 校验，缺项、空值或不匹配 fail-closed；它不是
 第二套配置或 registry truth。
 
-CLI 五 work 的 freeze 同时携带 `lane-registry.md` 定义的不可变 recovery_plan 与独立 progress。
+CLI 各工作项的 freeze 同时携带 `lane-registry.md` 定义的不可变 recovery_plan 与独立 progress。
 默认 source=work，完整复制 fallbacks；既有实现任务且 output_mode=commit 的显式 mode 路径
 source=explicit_mode，primary 取实际 direct triple、fallbacks=[]；ticket 优先 map，不扩大适用范围。
 resolve 的旧 source 仍表示 mode 选择来源；备用来源只看 recovery_plan.source。

@@ -201,6 +201,7 @@ function selectorsForElement(el: HTMLElement): string[] {
   if (el.closest('details[data-board-ended]')) push('details[data-board-ended] > summary');
   else if (el.closest('details.detail-more')) push('details.detail-more > summary');
   else if (el.closest('details.read-only')) push('details.read-only > summary');
+  else if (el.closest('details#model-groups')) push('#model-groups > summary');
  }
 
  return selectors;
