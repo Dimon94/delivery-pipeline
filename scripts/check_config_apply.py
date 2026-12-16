@@ -9,7 +9,54 @@ from check_config_transaction import m, SCRIPT, FAULT_RUNNER
 import sys
 
 
+def check_sync():
+    base, _ = m.migrate_document(m.valid_fixture())
+    old = dict(agent='pi', model='auto/gpt-6.2-sol', effort='high')
+    latest = 'auto/gpt-6.10-sol'
+    base['groups'] = {
+        'pool': dict(label='池', routing='rotate', members=[old, old], off=[1]),
+        'outer': dict(label='外层', routing='order', members=[{'group':'pool'}], off=[]),
+    }
+    base['work'] = {'custom': dict(label='自定义', hint='', **old, fallbacks=[old]),
+                    'linked': dict(label='绑定', hint='', group='outer')}
+    models = {name:['high'] for name in (latest, 'auto/gpt-6.9-sol', 'other/gpt-8.0-sol',
+                                          'auto/gpt-7.0-mini', 'auto/gpt-8.0-sol@pin')}
+    evidence = dict(request_id='sync', observed_at='now', gateway={'status':'ok'},
+                    sources={'pi':{'status':'ok'}}, capabilities={'pi':dict(binary=True, models=models)})
+    with tempfile.TemporaryDirectory() as tmp:
+        path, ev = Path(tmp)/'config', Path(tmp)/'ev'
+        raw = json.dumps(base).encode()
+        path.write_bytes(raw)
+        digest = hashlib.sha256(raw).hexdigest()
+        def run(command, candidate, hash_value=digest):
+            ev.write_text(json.dumps(evidence))
+            args = [sys.executable, str(SCRIPT), command, str(path), '--evidence', str(ev), '--request-id', 'sync']
+            if command == 'configure':
+                args += ['--sync-latest', '--base-hash', hash_value]
+            p = subprocess.run(args, input=json.dumps(candidate), capture_output=True, text=True)
+            assert p.stdout, p.stderr
+            return json.loads(p.stdout)
+        preview = run('sync-preview', base)
+        new = preview['config']
+        assert new['groups']['pool']['members'] == [dict(old,model=latest),old]
+        assert new['work']['custom']['model'] == new['work']['custom']['fallbacks'][0]['model'] == latest
+        assert new['work']['linked'] == base['work']['linked'] and new['groups']['outer'] == base['groups']['outer']
+        assert new['review'] == base['review'] and new['modes'] == base['modes']
+        assert run('configure', dict(new,modes={}))['status'] == 'rejected'
+        assert run('configure', new, 'stale')['error']['code'] == 'base_conflict'
+        evidence['sources']['pi']['status'] = 'unknown'
+        assert run('sync-preview', base)['config'] == base
+        assert run('configure', new)['status'] == 'rejected'
+        assert path.read_bytes() == raw
+        evidence['sources']['pi']['status'] = 'ok'
+        models[old['model']] = ['high']
+        result = run('configure', new)
+        assert result['status'] == 'applied' and result['config'] == json.loads(path.read_bytes()) == new
+        assert run('sync-preview', new)['config'] == new
+
+
 def check():
+    check_sync()
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp)/'config.json'
         ev = Path(tmp)/'evidence.json'

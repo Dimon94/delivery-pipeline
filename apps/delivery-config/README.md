@@ -1,6 +1,8 @@
 # 本机模型设置
 
-MyGo 0.7.4 的网页窗口。读取、能力核验与保存复用 setup 的 canonical `model_config.py show/probe/apply`，不维护第二份 schema。五个工作项与按阶段分组的四项检查显示主配置；其他 work 和预设只展示概览。模型身份留在快照，普通界面只显示易读名称；认不出的名称保留原始叶子名。
+MyGo 0.7.4 的网页窗口。读取、能力核验与保存复用 setup 的 `model_config.py`。CLI v11 按工作场景显示所用模型，模型组维护折叠在高级设置，命名预设只读。模型身份留在快照，普通界面只显示易读名称；认不出的名称保留原始叶子名。
+
+在模型设置页点击「同步最新模型」，Host 重新探测并通过 `sync-preview` 生成差异。只替换同工具、同来源路径、同系列和变体、支持原档位的更高数字版本。无法替换的项目会列出供核对。取消同步会丢弃本次建议。确认后 Host.ApplySync 重新采证，通过 `configure --sync-latest` 在锁内复核基线、完整候选和能力，再原子写入并读回。该入口只支持 CLI v11，不修改预设、检查配置、停用项或在途计划。
 
 构建依赖 Go（模块要求 ≥1.27.3）、Bun、Python ≥3.10：
 
@@ -22,11 +24,11 @@ python3 build.py --python /absolute/path/to/python3 --install
 
 检查：根目录 `python3 scripts/check_config_show.py` 已接入 `scripts/validate.py`；本目录 `go test ./...` 穿过公开 Host 到真实 Python 进程，并覆盖 `hostFromArgs` 的启动参数解析。测试配置不能用来改写真实配置。Finder、窗口交互和异常恢复须另留本机证据，不能由这些命令替代。`scripts/check_config_apply.py` 验证桌面与 setup 的共享事务兼容性。
 
-九格可编辑为窗口内待保存修改，打开、保存成功和恢复后自动核对能力（页面可点“重新核对”），支持差异核对、返回与撤销；确认保存调用 apply，不调用 configure。修改完整保留 CLI v7 文档及只读区。能力经 Host 的本机网关 GET 与 canonical `model_config.py probe` 归一化，三种工具独立报告；未能核对的工具保留原设置，并提示重新核对；Codex 默认直连时显示“Codex CLI · 直连 OpenAI”，模型与档位来自内置清单；网关路由仍取交集，两种路由均不提供 ultra/persistent。其他代理或清单读取失败时说明原因并禁用；Claude Code 尚缺完整模型与档位支持时禁用。Probe 不验证认证、额度或模型执行。
+手工编辑先留在窗口内，打开、保存成功和恢复后自动核对能力（页面可点“重新核对”），支持差异核对、返回与撤销；手工确认保存调用 apply，保留只读区。能力经 Host 的本机网关 GET 与 canonical `model_config.py probe` 归一化，三种工具独立报告；未能核对的工具保留原设置，并提示重新核对；Codex 默认直连时显示“Codex CLI · 直连 OpenAI”，模型与档位来自内置清单；网关路由仍取交集，两种路由均不提供 ultra/persistent。其他代理或清单读取失败时说明原因并禁用；Claude Code 尚缺完整模型与档位支持时禁用。Probe 不验证认证、额度或模型执行。
 
 `bun test src/draft.test.ts` 覆盖受控延迟与修改行为，`go test ./...` 穿过真实 Python 公开入口。可重复的来源归一化合同由根 `scripts/check_config_probe.py` 进入 validate；真实 MyGo 证据独立记录。
 
-保存经 Host.Apply 在明确确认后重新采集 probe，再调用 canonical apply；Host 不暴露 setup 权限。冲突重读以最新完整文档为起点，旧修改仅供人工核对，必须重新选择与预览。保存结果待确认时只允许显式检查当前设置，不自动重试或回滚。独立诊断页可查看机器结果。
+手工保存经 Host.Apply 在明确确认后重新采集 probe，再调用 canonical apply；Host 不暴露 setup 权限。冲突重读以最新完整文档为起点，旧修改仅供人工核对，必须重新选择与预览。保存结果待确认时只允许显式检查当前设置，不自动重试或回滚。独立诊断页可查看机器结果。
 
 保存成功的主设置由新 lane 的默认 work 路径读取；显式点名的 mode 继续覆盖模型与思考程度，已有 lane 按原 registry 恢复。`python3 scripts/check_config_lane.py` 穿过公开 apply → resolve/start，检查默认精确身份（含 @ 后缀）、ticket/map 预设优先级和只读区保持；该检查不证明 transport 启动、旧 lane 恢复或模型实际执行，三者仍需独立运行证据。
 
