@@ -1,13 +1,13 @@
 ---
 name: delivery-pipeline-setup
-description: 初始化或重配 delivery-pipeline 的任务类型 worker 配置。
+description: 初始化、重配或同步 delivery-pipeline 的工作模型。
 disable-model-invocation: true
 ---
 
 # Delivery Pipeline Setup
 
 初始化或重配 `~/.config/delivery-pipeline/model-roles.json`。先完整读取
-`../delivery-pipeline/references/model-config-schema.md`；它是 CLI version 8 / App version 5 schema（任务类型、
+`../delivery-pipeline/references/model-config-schema.md`；它是 CLI version 11（自由 work 目录、groups）与独立 Codex App v5 的 schema（任务类型、
 命名 mode 覆盖预设、review 矩阵、transport 必需集）的唯一来源。再读取
 `../delivery-pipeline/references/model-role-routing.md` 获取 agent adapter 与 evidence 规则。
 本流程在当前会话交互执行，不派发 lane。
@@ -23,14 +23,24 @@ pi coordinator 的上下文上限由 `pi/coordinator-context-cap.ts` 提供（�
 `DP_COORDINATOR_CONTEXT_CAP` 可覆盖）；确认它已软链到
 `~/.pi/agent/extensions/dp-coordinator-context-cap.ts`，缺失时创建该软链。
 
-## 流程
+## 同步最新模型
+
+用户要求同步时，先按下文第 1、2 步核实 CLI v11 配置和实时来源。Pipeline.app 使用 CLI 实例。设置页点击「同步最新模型」后查看差异，确认保存才写入。已有手工修改先保存或撤销。旧配置先经确认迁移至 v11。
+
+脚本入口在本 Skill 的 `scripts/` 下。保留读取时的配置副本和原字节 SHA-256，用本轮 probe 输出执行
+`python3 model_config.py sync-preview --request-id <本次id> --evidence <本轮证据文件> < <配置副本>`。
+展示返回的 `config` 与原配置的差异，并列出 `unresolved` 中待人工核对的位置。无变化即结束。
+仅更新同工具、同来源路径、同系列和变体、原档位可用的更高数字版本。检查各组启用的直接成员、内联工作主选和备用。保留停用项、嵌套引用、顺序、路由、固定 @ 标识以及 review 和 modes。来源不明或无法确定替换时保留原值。
+用户确认后按第 5 步重新 probe，给 configure 加 `--sync-latest`，stdin 只传已确认的 `config`。锁内重算不一致时重新预览，禁止改用全权限写入。已有 lane 沿用冻结计划。
+
+## 初始化或重配流程
 
 1. **探测并严格验证现状。** 从本 SKILL.md realpath 解析并运行
    `scripts/model_config.py validate ~/.config/delivery-pipeline/model-roles.json`，同时执行第 2 步的
    本机 evidence probe。旧 CLI version 2/3/4/5 文件经用户明确确认后运行 `scripts/model_config.py migrate <config>`
    机械迁移并 readback；迁移提交前拒绝后，经用户明确授权才进入重配流程；退出 3 时先显式读取核对，不进入初始化。
    只有受支持的 CLI 配置结构与实时 evidence 都通过才报告当前表并结束：
-   顶层 key、任务类型全集与 CLI 必需集、review 矩阵与命名 mode 覆盖预设按 schema 文档逐项核对；每个 entry 的 `agent/model/effort` 非空、binary 存在、model/effort 命中
+   顶层 key、非空 work 目录与 groups 引用、review 矩阵与命名 mode 覆盖预设按 schema 文档逐项核对；每个具体模型的 `agent/model/effort` 非空、binary 存在、model/effort 命中
    对应实时 evidence。任何非法配置给出修复引导，用户明确授权后才按实际 hash 重配；合法配置仅在用户明确要求重配时覆盖。
    迁移或重配不会迁移已有 lane；已有 lane 继续按 registry 恢复。
 2. **探测本机 evidence。** 通过 `scripts/model_config.py probe --request-id <本次身份>`
@@ -58,14 +68,13 @@ pi coordinator 的上下文上限由 `pi/coordinator-context-cap.ts` 提供（�
    网关不可达时，直连 Codex、official Claude 与 Antigravity（cli/cache）的模型仍保留，gateway 状态仍为 unreachable。
    只使用状态为 ok 的候选；
    Unknown 保留已有值，请用户或 AI 助手补齐来源后刷新。
-3. **逐项选择。** 按 `planning`、`design`、`frontend`、`backend`、`testing` 顺序，每个任务
-   类型先选 agent，再从该 agent 的真实 evidence 选择 model 与 effort；随后选择 review 矩阵四格
+3. **逐项选择。** 按用户场景定义至少一个任务类型，五个模板类型均可增删。各项填写 label 和 hint，可绑定已有组或直接选择模型。直接配置及组内具体成员先选 agent，再从该 agent 的真实 evidence 选择 model 与 effort；随后选择 review 矩阵四格
    （`implementation`/`whole-change` × `standards`/`spec`）。展示任务管辖工作、候选来源与当前
    选择。Claude 同样只从统一 probe 的有效候选选择；无候选时不能新增 Claude 选择。Skill 不提供
-   内置默认，由用户明确选择全部必需项。每个任务类型的 work 项就是该 lane 单轮直跑的
-   `{agent, model, effort, fallbacks}`；初始化 `fallbacks: []`，review 四格补 `candidates: []`，已有列表按位置保留，不截断或去重。`modes` 命名覆盖预设可选维护：只在 ticket/map 显式点名时用其
+   内置默认，由用户明确选择全部必需项。v11 顶层包含 `groups`（可为空），工作项为 `{group, label, hint}` 或
+   `{agent, model, effort, fallbacks, label, hint}`；初始化 `fallbacks: []`，review 四格补 `candidates: []`，已有列表按位置保留，不截断或去重。`modes` 命名覆盖预设可选维护：只在 ticket/map 显式点名时用其
    `direct` 组覆盖，默认路径不消费。
-   询问最多同时执行的任务数 `dispatch.parallel` 和每次执行的轮数上限 `dispatch.max_turns`。初次设置留空分别取 4、100。编辑时留空保留当前有效值。仅接受正整数，显式保存时生成 v8 候选并读回两项。降低并发后等待空出名额，新轮限从下一次启动生效。
+   询问最多同时执行的任务数 `dispatch.parallel` 和每次执行的轮数上限 `dispatch.max_turns`。初次设置留空分别取 4、100。编辑时留空保留当前有效值。仅接受正整数，显式保存时生成 v11 候选并读回两项。降低并发后等待空出名额，新轮限从下一次启动生效。
 4. **验证选择。** 复用配置 Module 的 `capability_errors` / `validate_selection`，
    检查精确 agent/model/effort 命中本轮证据。失败只重新选择对应项。
 5. **共享事务提交并 readback。** 禁止用 shell 重定向、编辑器或临时脚本直接写目标。
@@ -89,6 +98,6 @@ pi coordinator 的上下文上限由 `pi/coordinator-context-cap.ts` 提供（�
    任务类型 → agent/model/effort 表。之后新 lane 默认按 work 项解析并冻结计划；ticket/map
    显式点名 mode 时用其 `direct` 组覆盖。不能把计划选择写进 coordinator 配置。
 
-完成标准：CLI 必需任务类型与 review 矩阵都由用户明确选择，配置 readback 与选择一致；没有
-默认值、空字段、非法 agent、额外字段或未命中本机 evidence 的 model/effort。所有 startup 都需要
+完成标准：CLI 工作目录与 review 矩阵都由用户明确选择，配置 readback 与选择一致；没有
+未确认的模型默认值、必填字段缺失、非法 agent、额外字段或未命中本机 evidence 的 model/effort。所有 startup 都需要
 当前 capability evidence；启动请求由 `model_config.py start` 生成。

@@ -13,23 +13,51 @@ const models = config.getProviderIds().flatMap(provider => {
   const c = config.getProvider(provider);
   return (c.models ?? []).map(m => ({...m, provider, api: m.api ?? c.api}));
 });
-const results = input.identities.map(identity => {
+let runtimeModels = null;
+const loadRuntimeModels = async () => {
+  if (runtimeModels !== null) return runtimeModels;
+  try {
+    const {ModelRuntime} = await load('dist/core/model-runtime.js');
+    const rt = await ModelRuntime.create({allowModelNetwork: false, signal: AbortSignal.timeout(15_000)});
+    runtimeModels = [...(await rt.getAvailable(undefined, {signal: AbortSignal.timeout(15_000)}))];
+  } catch {
+    runtimeModels = [];
+  }
+  return runtimeModels;
+};
+const results = [];
+for (const identity of input.identities) {
   const args = parseArgs(['--approve', '--model', identity.model, '--thinking', identity.effort]);
-  const exact = findExactModelReferenceMatch(identity.model, models);
-  // 本合同只覆盖 models.json 注册项，不把缺少 built-in 目录当正面不可用。
-  if (!exact) return {identity, status:'unknown', reason:'exact registered native model source missing'};
+  let pool = models;
+  let exact = findExactModelReferenceMatch(identity.model, pool);
+  if (!exact) {
+    const available = await loadRuntimeModels();
+    exact = findExactModelReferenceMatch(identity.model, available);
+    if (exact) pool = available;
+  }
+  if (!exact) {
+    results.push({identity, status:'unknown', reason:'exact registered native model source missing'});
+    continue;
+  }
   const resolved = resolveCliModel({cliModel:args.model, cliThinking:args.thinking,
-    modelRuntime:{getModels:()=>models, hasConfiguredAuth:()=>false}});
+    modelRuntime:{getModels:()=>pool, hasConfiguredAuth:()=>false}});
   if (args.model !== identity.model || args.thinking !== identity.effort ||
       args.diagnostics.length || args.unknownFlags.size || resolved.error || resolved.warning ||
-      resolved.model?.provider !== exact.provider || resolved.model?.id !== exact.id)
-    return {identity,status:'unavailable',reason:'native argument/model parser rejected exact target'};
-  if (!exact.api || !exact.thinkingLevelMap)
-    return {identity,status:'unknown',reason:'native per-model API/thinking mapping source missing'};
+      resolved.model?.provider !== exact.provider || resolved.model?.id !== exact.id) {
+    results.push({identity,status:'unavailable',reason:'native argument/model parser rejected exact target'});
+    continue;
+  }
+  if (!exact.api) {
+    results.push({identity,status:'unknown',reason:'native per-model API/thinking mapping source missing'});
+    continue;
+  }
   const levels = getSupportedThinkingLevels(exact);
+  const map = exact.thinkingLevelMap && typeof exact.thinkingLevelMap === 'object' ? exact.thinkingLevelMap : null;
   if (!levels.includes(identity.effort) || clampThinkingLevel(exact, identity.effort) !== identity.effort ||
-      exact.thinkingLevelMap[identity.effort] !== identity.effort)
-    return {identity,status:'unavailable',reason:'native model thinking level rejected or remapped'};
-  return {identity,status:'runnable',reason:'native exact CLI parse, model resolution and unchanged thinking level accepted'};
-});
+      (map && Object.hasOwn(map, identity.effort) && map[identity.effort] !== identity.effort)) {
+    results.push({identity,status:'unavailable',reason:'native model thinking level rejected or remapped'});
+    continue;
+  }
+  results.push({identity,status:'runnable',reason:'native exact CLI parse, model resolution and unchanged thinking level accepted'});
+}
 console.log(JSON.stringify(results));
