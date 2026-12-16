@@ -443,23 +443,27 @@ test('S13（R5）跨 MMF 边按类型画出；悬停 M2 卡片时 M1→M2 边与
   {from:'M1',to:'M9',kind:'上线',text:'上线依赖 M1'},
  ]);
 
- // 悬停 M2 卡片：M1→M2 边、标签、M1 与 M2 卡片保持高亮；M1→M3 与 M3 淡出
+ // 悬停 M2 卡片：M1→M2 边、标签、M1 与 M2 卡片保持高亮；M1→M3 与 M3 淡出；M2 通过 aria-describedby 关联活动边标签
  applyHoverChain(box,groupWithMissing,{candidate:'M2'});
  expect(box.querySelector('.graph')!.classList.contains('has-hover')).toBe(true);
  const edgePath=box.querySelector('path[data-mmf-edge="M1>M2"]')!;
  const edgeLabel=box.querySelector<HTMLElement>('.mmf-edge-label[data-mmf-edge-label="M1>M2"]')!;
  expect(edgePath.classList.contains('chain')).toBe(true);
  expect(edgeLabel.classList.contains('chain')).toBe(true);
+ expect(edgeLabel.id).toBeTruthy();
  expect(edgeLabel.querySelector('.mmf-edge-kind')!.textContent).toBe('开工');
  expect(edgeLabel.querySelector('.mmf-edge-text')!.textContent).toBe('开工 · 依赖 M1 定下的快照 JSON 结构');
 
  expect(box.querySelector('.graph-mmf[data-mmf-id="M1"]')!.classList.contains('chain')).toBe(true);
- expect(box.querySelector('.graph-candidate[data-candidate="M2"]')!.classList.contains('chain')).toBe(true);
+ const m2Card=box.querySelector<HTMLElement>('.graph-candidate[data-candidate="M2"]')!;
+ expect(m2Card.classList.contains('chain')).toBe(true);
+ expect(m2Card.getAttribute('aria-describedby')).toBe(edgeLabel.id);
  expect(box.querySelector('.graph-candidate[data-candidate="M3"]')!.classList.contains('dimmed')).toBe(true);
  expect(box.querySelector('path[data-mmf-edge="M1>M3"]')!.classList.contains('dimmed')).toBe(true);
 
- // 离开后恢复
+ // 离开后恢复，aria-describedby 清除
  applyHoverChain(box,groupWithMissing,undefined);
  expect(box.querySelector('.graph')!.classList.contains('has-hover')).toBe(false);
  expect(box.querySelectorAll('.chain,.dimmed').length).toBe(0);
+ expect(m2Card.hasAttribute('aria-describedby')).toBe(false);
 });

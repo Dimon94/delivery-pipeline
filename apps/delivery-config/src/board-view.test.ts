@@ -793,3 +793,108 @@ test('P-1 R10 前端节流 60 秒按 attempted_at（含 failed/partial），手�
 
  boxOk90.remove();boxFail30.remove();
 });
+
+test('看板无障碍与统一高亮控制器：侧栏 aria-expanded、focusin/focusout、边标签悬浮保活与 Escape 关闭',async()=>{
+ const linearSample=JSON.parse(readFileSync(new URL('../../../skills/delivery-pipeline/scripts/board_samples/board-linear.json',import.meta.url),'utf8'));
+ const {BoardView}=await import('./board-view');
+ const box=doc.createElement('div');
+ doc.body.append(box);
+ try {
+  const view=new BoardView(box as unknown as HTMLElement,{
+   read:async()=>linearSample,
+   openSettings(){},
+  });
+  await view.load();
+
+  // 1. 左右栏切换按钮使用 aria-expanded + aria-controls，不含 aria-pressed，且匹配样式规则
+  const leftBtn=()=>box.querySelector<HTMLButtonElement>('button[data-board="left"]')!;
+  const rightBtn=()=>box.querySelector<HTMLButtonElement>('button[data-board="right"]')!;
+  expect(leftBtn().hasAttribute('aria-pressed')).toBe(false);
+  expect(rightBtn().hasAttribute('aria-pressed')).toBe(false);
+  expect(leftBtn().getAttribute('aria-expanded')).toBe('true');
+  expect(leftBtn().getAttribute('aria-controls')).toBe('board-left');
+  expect(rightBtn().getAttribute('aria-expanded')).toBe('true');
+  expect(rightBtn().getAttribute('aria-controls')).toBe('board-right');
+  leftBtn().click();
+  expect(leftBtn().getAttribute('aria-expanded')).toBe('false');
+  leftBtn().click();
+  expect(leftBtn().getAttribute('aria-expanded')).toBe('true');
+
+  const cssRules=[...sheet.cssRules].filter((r):r is CSSStyleRule=>r.type===1);
+  expect(cssRules.some(r=>r.selectorText?.includes('[aria-expanded="true"]'))).toBe(true);
+  expect(cssRules.some(r=>r.selectorText?.includes('[aria-pressed="false"]'))).toBe(false);
+  const edgeChainRule=cssRules.find(r=>r.selectorText==='.graph.has-hover .mmf-edge-label.chain');
+  expect(edgeChainRule).toBeDefined();
+  expect(edgeChainRule!.style.getPropertyValue('pointer-events')).toBe('auto');
+
+  // 2. focusin / focusout 触发并清除高亮，同时关联 aria-describedby 到 .mmf-edge-label.chain
+  const graph=()=>box.querySelector<HTMLElement>('.graph')!;
+  const candM2=box.querySelector<HTMLElement>('.graph-candidate[data-candidate="M2"]')!;
+  const mmfM1=box.querySelector<HTMLElement>('.graph-mmf[data-map="demo-m1"]')!;
+  const ticket01=box.querySelector<HTMLElement>('.graph-ticket[data-ticket="01"]')!;
+  const edgeLabel=box.querySelector<HTMLElement>('.mmf-edge-label[data-mmf-edge-label="M1>M2"]')!;
+
+  candM2.focus();
+  candM2.dispatchEvent(new win.FocusEvent('focusin',{bubbles:true}));
+  expect(graph().classList.contains('has-hover')).toBe(true);
+  expect(candM2.classList.contains('chain')).toBe(true);
+  expect(edgeLabel.classList.contains('chain')).toBe(true);
+  const describedIds=(candM2.getAttribute('aria-describedby')??'').split(/\s+/);
+  expect(describedIds).toContain(edgeLabel.id);
+
+  // 无关指针离开不应清除键盘焦点高亮
+  ticket01.dispatchEvent(new win.MouseEvent('mouseout',{bubbles:true,relatedTarget:box.querySelector('.board-center')}));
+  expect(graph().classList.contains('has-hover')).toBe(true);
+  expect(candM2.classList.contains('chain')).toBe(true);
+
+  // Escape 关闭高亮但保留焦点，且焦点未离开前不重新打开
+  candM2.dispatchEvent(new win.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+  expect(graph().classList.contains('has-hover')).toBe(false);
+  expect(edgeLabel.classList.contains('chain')).toBe(false);
+  expect(candM2.hasAttribute('aria-describedby')).toBe(false);
+  expect(doc.activeElement===candM2).toBe(true);
+
+  candM2.dispatchEvent(new win.FocusEvent('focusin',{bubbles:true}));
+  expect(graph().classList.contains('has-hover')).toBe(false);
+
+  // 焦点离开再回到触发节点（MMF 与票）均正常高亮并清除
+  candM2.dispatchEvent(new win.FocusEvent('focusout',{bubbles:true,relatedTarget:leftBtn()}));
+  mmfM1.focus();
+  mmfM1.dispatchEvent(new win.FocusEvent('focusin',{bubbles:true}));
+  expect(graph().classList.contains('has-hover')).toBe(true);
+  expect(mmfM1.classList.contains('chain')).toBe(true);
+  expect(edgeLabel.classList.contains('chain')).toBe(true);
+  mmfM1.dispatchEvent(new win.FocusEvent('focusout',{bubbles:true,relatedTarget:ticket01}));
+  ticket01.focus();
+  ticket01.dispatchEvent(new win.FocusEvent('focusin',{bubbles:true}));
+  expect(graph().classList.contains('has-hover')).toBe(true);
+  expect(ticket01.classList.contains('chain')).toBe(true);
+  ticket01.dispatchEvent(new win.FocusEvent('focusout',{bubbles:true,relatedTarget:leftBtn()}));
+  expect(graph().classList.contains('has-hover')).toBe(false);
+
+  // 3. 指针从活动节点移到 .mmf-edge-label.chain 时保持可见，移离标签后清除
+  candM2.dispatchEvent(new win.MouseEvent('mouseover',{bubbles:true}));
+  expect(graph().classList.contains('has-hover')).toBe(true);
+  expect(edgeLabel.classList.contains('chain')).toBe(true);
+
+  candM2.dispatchEvent(new win.MouseEvent('mouseout',{bubbles:true,relatedTarget:edgeLabel}));
+  edgeLabel.dispatchEvent(new win.MouseEvent('mouseover',{bubbles:true,relatedTarget:candM2}));
+  expect(graph().classList.contains('has-hover')).toBe(true);
+  expect(edgeLabel.classList.contains('chain')).toBe(true);
+
+  // 指针停留在节点/标签上按 Escape 关闭，移出前不重新打开
+  box.dispatchEvent(new win.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+  expect(graph().classList.contains('has-hover')).toBe(false);
+  candM2.dispatchEvent(new win.MouseEvent('mouseover',{bubbles:true}));
+  expect(graph().classList.contains('has-hover')).toBe(false);
+
+  // 移出后再次悬停重新打开
+  candM2.dispatchEvent(new win.MouseEvent('mouseout',{bubbles:true,relatedTarget:box.querySelector('.board-center')}));
+  candM2.dispatchEvent(new win.MouseEvent('mouseover',{bubbles:true}));
+  expect(graph().classList.contains('has-hover')).toBe(true);
+  edgeLabel.dispatchEvent(new win.MouseEvent('mouseout',{bubbles:true,relatedTarget:box.querySelector('.board-center')}));
+  expect(graph().classList.contains('has-hover')).toBe(false);
+ } finally {
+  box.remove();
+ }
+});
