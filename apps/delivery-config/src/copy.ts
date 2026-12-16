@@ -2,6 +2,15 @@ import type {Evidence,Check,SourceEvidence} from './draft';
 // 用户文字的唯一入口；运行数据与原始诊断原因不改写。
 export const FORBIDDEN = ['Unknown','证据','元数据','未联网','草稿','原值','slug','probe'] as const;
 export const copy = {
+ 取消同步:'取消同步',
+ 同步已拒绝:'同步未保存。请取消同步后重新获取最新模型，再核对差异。',
+ 同步最新模型:'同步最新模型',
+ 同步无变化:'核对完成，没有可自动更新的模型。',
+ 同步未解决:'项无法确认可用的同系列替换，已保留当前设置。',
+ 同步失败:'无法生成同步预览，请重新核对本机模型。',
+ 同步前处理修改:'请先保存或撤销当前修改，再同步模型。',
+ 同步需迁移:'请让初始化助手先将配置迁移到第 11 版。',
+ 高级模型组:'高级设置 · 模型组',
  "执行预算":"执行预算",
  "并发任务上限":"并发任务上限",
  "单次轮数上限":"单次轮数上限",
@@ -314,7 +323,7 @@ export function issueLinkLabel(url:string):string {
  return m?m[1]!:copy.打开Linear;
 }
 const families:Record<string,string>={glm:'GLM',minimax:'MiniMax',gpt:'GPT',claude:'Claude',kimi:'Kimi',gemini:'Gemini',deepseek:'DeepSeek',grok:'Grok',k3:'Kimi K3',hy3:'腾讯混元'};
-export const sources:Record<string,string>={auto:'自动路由',group:'模型分组',junbo:'骏伯',codex:'OpenAI',claude:'Anthropic',cursor:'Cursor',grok:'xAI','kimi-code-cn':'Kimi Code','workbuddy-ai':'WorkBuddy'};
+export const sources:Record<string,string>={auto:'自动路由',group:'模型分组',junbo:'骏伯',codex:'OpenAI',claude:'Anthropic',cursor:'Cursor',grok:'xAI','kimi-code-cn':'Kimi Code','workbuddy-ai':'WorkBuddy','google-ai-ultra':'Google AI Ultra','openai-codex':'OpenAI Codex',radius:'Radius',xai:'xAI 直连'};
 export function modelLabel(raw:string):string {
  if(!raw)return '请选择模型';
  const parts=raw.split('/'),leaf=parts.pop()!,base=leaf.split('@')[0]!;

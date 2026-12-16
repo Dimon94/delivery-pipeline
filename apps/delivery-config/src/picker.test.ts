@@ -47,3 +47,10 @@ test('缺失当前模型也参与查询过滤，无匹配时给出空结果',()=
  expect(view.groups).toEqual([]);expect(view.empty).toBe('没有匹配的模型');
  expect(pickerView({models,current:'magpie/auto/gpt-5.4-old',query:'5.4'}).groups[0]!.items[0]!.disabled).toBe('这个模型已不在可用清单里');
 });
+test('Pi 非 magpie 已认证渠道按独立来源展示并可搜索',()=>{
+ const mixed={'google-ai-ultra/gemini-4-neon':['low','medium','high','xhigh'],'openai-codex/gpt-6.2-sol':['low','medium','high','xhigh','max'],'xai/grok-4.7':['low','medium','high','xhigh'],'magpie/grok/grok-4.7':['low','high']};
+ const v=pickerView({models:mixed,current:'google-ai-ultra/gemini-4-neon',query:''});
+ expect(v.sources.map(s=>[s.id,s.label,s.count])).toEqual([['google-ai-ultra','Google AI Ultra',1],['openai-codex','OpenAI Codex',1],['xai','xAI 直连',1],['grok','xAI',1]]);
+ expect(v.groups[0]!.items[0]!.label).toBe('Gemini 4 Neon · Google AI Ultra');
+ expect(v.groups[0]!.items[0]!.efforts).toBe('低 · 中 · 高 · 很高');
+});
