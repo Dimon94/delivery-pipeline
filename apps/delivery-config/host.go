@@ -725,11 +725,25 @@ func (h *Host) ProbeCapabilities(requestID string) (json.RawMessage, error) {
 
 // Apply 只暴露桌面权限；确认之后生成身份并重新采集，证据文件仅存本次调用。
 func (h *Host) Apply(candidate json.RawMessage, baseHash string) (json.RawMessage, error) {
-	id := make([]byte, 16)
-	if _, err := rand.Read(id); err != nil {
-		return nil, err
+	return h.withProbe("apply", candidate, baseHash, "")
+}
+
+func (h *Host) PreviewSync(candidate json.RawMessage, requestID string) (json.RawMessage, error) {
+	return h.withProbe("sync-preview", candidate, "", requestID)
+}
+
+func (h *Host) ApplySync(candidate json.RawMessage, baseHash string) (json.RawMessage, error) {
+	return h.withProbe("configure", candidate, baseHash, "")
+}
+
+func (h *Host) withProbe(command string, candidate json.RawMessage, baseHash, requestID string) (json.RawMessage, error) {
+	if requestID == "" {
+		id := make([]byte, 16)
+		if _, err := rand.Read(id); err != nil {
+			return nil, err
+		}
+		requestID = hex.EncodeToString(id)
 	}
-	requestID := hex.EncodeToString(id)
 	evidence, err := h.ProbeCapabilities(requestID)
 	if err != nil {
 		return json.RawMessage(`{"status":"rejected","error":{"code":"capability_unavailable"}}`), nil
@@ -744,9 +758,19 @@ func (h *Host) Apply(candidate json.RawMessage, baseHash string) (json.RawMessag
 	if writeErr != nil || closeErr != nil {
 		return json.RawMessage(`{"status":"rejected","error":{"code":"io_error"}}`), nil
 	}
-	cmd := exec.CommandContext(context.Background(), h.Python, h.Tool, "apply", h.Config, "--base-hash", baseHash, "--request-id", requestID, "--evidence", file.Name())
+	args := []string{h.Tool, command, h.Config, "--base-hash", baseHash, "--request-id", requestID, "--evidence", file.Name()}
+	if command == "configure" {
+		args = append(args, "--sync-latest")
+	}
+	cmd := exec.CommandContext(context.Background(), h.Python, args...)
 	cmd.Stdin = bytes.NewReader(candidate)
 	output, runErr := cmd.Output()
+	if command == "sync-preview" {
+		if runErr != nil || !json.Valid(output) {
+			return nil, errors.New("无法生成同步预览")
+		}
+		return json.Marshal(map[string]json.RawMessage{"preview": output, "evidence": evidence})
+	}
 	var result struct {
 		Status string `json:"status"`
 	}

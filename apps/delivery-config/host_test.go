@@ -864,7 +864,7 @@ s=importlib.util.spec_from_file_location('m',sys.argv[1]);m=importlib.util.modul
 c=m.migrate_document(m.valid_fixture())[0]
 c['model_families']={}
 a=dict(agent='pi',model='gpt-6.1-sol',effort='high');b=dict(agent='pi',model='claude-opus-5-5',effort='high')
-for task in ('design','frontend','backend'):c['work'][task]={**a,'fallbacks':[]}
+for entry in c['work'].values():entry.update(a)
 for axis in c['review']['whole-change']:c['review']['whole-change'][axis]={**a,'candidates':[]}
 c['review']['whole-change']['standards']['candidates']=[b]
 e=dict(request_id='test',observed_at='now',sources={'pi':{'status':'ok'}},capabilities={'pi':{'binary':True,'models':{a['model']:['high'],b['model']:['high']}}})
@@ -937,5 +937,49 @@ func TestOpenLocalFile(t *testing.T) {
 		if err := h.OpenLocalFile(bad); err == nil {
 			t.Fatalf("非法路径 %q 应被拒绝", bad)
 		}
+	}
+}
+
+func TestSyncRoundTrip(t *testing.T) {
+	python, _ := exec.LookPath("python3")
+	tool, _ := filepath.Abs("../../skills/delivery-pipeline-setup/scripts/model_config.py")
+	dir := t.TempDir()
+	h := Host{Python: python, Tool: filepath.Join(dir, "sync.py"), Config: filepath.Join(dir, "config")}
+	script := `import json,runpy,sys
+tool = ` + strconv.Quote(tool) + `
+if sys.argv[1] == 'seed':
+ m = runpy.run_path(tool)
+ c = m['migrate_document'](m['valid_fixture']())[0]
+ c['work']['planning']['model'] = 'gpt-6.1'
+ print(json.dumps(c))
+elif sys.argv[1] == 'probe':
+ print(json.dumps(dict(request_id=sys.argv[-1], observed_at='now', gateway=dict(status='ok'),
+  sources={'pi':dict(status='ok')}, capabilities={'pi':dict(binary=True, models={'gpt-6.2':['high']})})))
+else:
+ assert sys.argv[1]=='sync-preview' or (sys.argv[1]=='configure' and '--sync-latest' in sys.argv)
+ runpy.run_path(tool,run_name='__main__')`
+	if err := os.WriteFile(h.Tool, []byte(script), 0600); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := exec.Command(python, h.Tool, "seed").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(h.Config, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := h.PreviewSync(raw, "preview")
+	var response struct {
+		Preview struct{ Config json.RawMessage }
+	}
+	if err != nil || json.Unmarshal(out, &response) != nil || !strings.Contains(string(response.Preview.Config), "gpt-6.2") {
+		t.Fatal(err, string(out))
+	}
+	sum := sha256.Sum256(raw)
+	out, err = h.ApplySync(response.Preview.Config, hex.EncodeToString(sum[:]))
+	var result struct{ Status string }
+	after, readErr := os.ReadFile(h.Config)
+	if err != nil || readErr != nil || json.Unmarshal(out, &result) != nil || result.Status != "applied" || !strings.Contains(string(after), "gpt-6.2") {
+		t.Fatal(err, readErr, string(out))
 	}
 }

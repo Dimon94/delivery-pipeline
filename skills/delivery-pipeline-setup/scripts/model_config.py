@@ -1271,13 +1271,71 @@ def validate_selection(candidate: dict, previous: object,
             raise ConfigRejected("capability_unavailable", key + ": " + "; ".join(errors))
 
 
+def model_series(model: str):
+    if "@" in model:
+        return None
+    prefix, _, leaf = model.rpartition("/")
+    match = re.fullmatch(r"([a-zA-Z-]+)(\d{1,3})(?:([.-])(\d{1,3}))?(-[a-zA-Z][a-zA-Z-]*)?", leaf)
+    if not match:
+        return None
+    name, major, separator, minor, variant = match.groups()
+    return (prefix, name, separator or ".", variant), (int(major), int(minor or 0))
+
+
+def sync_preview(document: dict, evidence: ProbeEvidence, request_id: str) -> dict:
+    if validate_document(document) or document["version"] != 11:
+        raise ConfigRejected("unsupported_config", "请先迁移到 CLI v11")
+    if not isinstance(evidence, dict) or evidence.get("gateway", {}).get("status") != "ok":
+        raise ConfigRejected("capability_unavailable", "无法核对本机模型")
+    validate_selection(document, document, evidence, request_id)
+    result = copy.deepcopy(document)
+    unresolved = []
+
+    def refresh(item, path):
+        agent, model, effort = item["agent"], item["model"], item["effort"]
+        caps = evidence.get("capabilities", {})
+        source = evidence["sources"].get(agent, {})
+        if source.get("status") != "ok":
+            unresolved.append(path)
+            return
+        current = model_series(model)
+        choices = {}
+        if current:
+            for candidate in caps.get(agent, {}).get("models", {}):
+                series = model_series(candidate)
+                if series and series[0] == current[0] and series[1] > current[1] and not capability_errors(
+                        agent, candidate, effort, caps):
+                    choices.setdefault(series[1], []).append(candidate)
+        if choices and len(best := choices[max(choices)]) == 1:
+            item["model"] = best[0]
+        elif capability_errors(agent, model, effort, caps):
+            unresolved.append(path)
+
+    for gid, group in result["groups"].items():
+        for i, member in enumerate(group["members"]):
+            if i not in group["off"] and "group" not in member:
+                refresh(member, f"groups.{gid}.members.{i}")
+    for task, entry in result["work"].items():
+        if "group" not in entry:
+            refresh(entry, f"work.{task}")
+            for i, fallback in enumerate(entry["fallbacks"]):
+                refresh(fallback, f"work.{task}.fallbacks.{i}")
+    validate_selection(result, document, evidence, request_id)
+    return {"config": result, "unresolved": unresolved}
+
+
 def configure(path: Path, candidate: dict, base_hash: str | None,
-              evidence: ProbeEvidence, request_id: str) -> CommitResult:
+              evidence: ProbeEvidence, request_id: str, *, sync_latest=False) -> CommitResult:
     """setup 的完整编辑权限；桌面 apply 必须另检查只读区，再复用本事务。"""
     def prepare(snapshot: Snapshot) -> dict:
         if snapshot["base_hash"] != base_hash:
             raise ConfigRejected("base_conflict", "配置已变化，请读取最新配置后人工核对")
         previous = snapshot["config"]
+        if sync_latest:
+            expected = sync_preview(previous, evidence, request_id)["config"]
+            if candidate != expected:
+                raise ConfigRejected("invalid_candidate", "同步结果已变化，请重新预览")
+            return expected
         if (isinstance(previous, dict) and not validate_document(previous)
                 and isinstance(candidate, dict) and isinstance(candidate.get("version"), int)
                 and candidate["version"] < previous["version"]):
@@ -3129,6 +3187,7 @@ def main() -> int:
             "start",
             "migrate",
             "configure",
+            "sync-preview",
             "apply",
             "probe",
         ),
@@ -3138,6 +3197,7 @@ def main() -> int:
     )
     parser.add_argument("task", nargs="?")
     parser.add_argument("--candidate", help="待预览配置 JSON 文件")
+    parser.add_argument("--sync-latest", action="store_true")
     parser.add_argument("--base-hash")
     parser.add_argument("--request-id")
     parser.add_argument("--ticket-mode")
@@ -3205,7 +3265,9 @@ def main() -> int:
             )
         )
         return 0 if not errors else 1
-    if args.command in ("configure", "apply"):
+    if args.sync_latest and args.command != "configure":
+        parser.error("--sync-latest 仅用于 configure")
+    if args.command in ("configure", "apply", "sync-preview"):
         if not args.request_id or not args.evidence:
             parser.error("configure 需要 --request-id 与 --evidence")
         try:
@@ -3213,7 +3275,16 @@ def main() -> int:
             if dup_errors:
                 raise ValueError("; ".join(dup_errors))
             evidence = json.loads(Path(args.evidence).expanduser().read_text())
-            result = (apply if args.command == "apply" else configure)(Path(args.path), candidate, args.base_hash, evidence, args.request_id)
+            if args.command == "sync-preview":
+                print(json.dumps(sync_preview(candidate, evidence, args.request_id), ensure_ascii=False))
+                return 0
+            if args.command == "apply":
+                result = apply(Path(args.path), candidate, args.base_hash, evidence, args.request_id)
+            else:
+                result = configure(Path(args.path), candidate, args.base_hash, evidence, args.request_id,
+                                   sync_latest=args.sync_latest)
+        except ConfigRejected as error:
+            result = {"status": "rejected", "error": {"code": error.code, "message": str(error)}}
         except (OSError, ValueError) as error:
             result = {"status": "rejected", "error": {"code": "invalid_candidate", "message": str(error)}}
         print(json.dumps({"api_version": 1, **result}, ensure_ascii=False))
