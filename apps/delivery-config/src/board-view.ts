@@ -8,6 +8,7 @@ import {renderRightColumn} from './board-detail';
 export {ticketLayers};
 
 const LINEAR_COOLDOWN_MS=60*1000;
+export const NARROW_VIEWPORT_MAX_WIDTH=860;
 
 export function isLinearFresh(linear:BoardLinear|undefined,nowMs=Date.now()):boolean {
  if(!linear)return false;
@@ -40,6 +41,7 @@ export class BoardView {
  visible=true;
  left=true;
  right=true;
+ private narrow=false;
  private pick:Pick={};
  private generation=0;
  private linearRefreshing=false;
@@ -55,9 +57,34 @@ export class BoardView {
  private endedOpen=false;
  private inboxOpen=false;
  constructor(private root:HTMLElement,private host:BoardHost) {
+  this.narrow=this.isNarrow();
+  if(this.narrow){this.left=false;this.right=false;}
   root.addEventListener('click',event=>this.click(event));
   root.addEventListener('mouseover',event=>this.hover(event));
   root.addEventListener('mouseout',event=>this.unhover(event));
+  const view=this.viewport();
+  view?.addEventListener('resize',()=>this.onResize());
+ }
+ private viewport():Window|undefined {
+  return this.root.ownerDocument?.defaultView??(typeof window!=='undefined'?window:undefined);
+ }
+ private isNarrow():boolean {
+  const width=this.viewport()?.innerWidth??0;
+  return width>0&&width<=NARROW_VIEWPORT_MAX_WIDTH;
+ }
+ private onResize() {
+  if(!this.root.isConnected)return;
+  const nowNarrow=this.isNarrow();
+  if(nowNarrow===this.narrow)return;
+  this.narrow=nowNarrow;
+  if(nowNarrow&&(this.left||this.right)){
+   this.left=false;
+   this.right=false;
+   if(this.state.kind==='rendered'){
+    this.scrollRequest='preserve';
+    this.render();
+   }
+  }
  }
  // T1 启动或从设置返回；T4 重试；T5 回到前台。选择跨读取保留。
  async load() {
@@ -215,8 +242,8 @@ export class BoardView {
   if(action==='settings'){this.host.openSettings();return;}
   if(action==='retry'){void this.load();return;}
   if(action==='refresh-linear'){void this.refreshLinear(true);return;}
-  if(action==='left'){this.left=!this.left;this.scrollRequest='preserve';this.render();return;}
-  if(action==='right'){this.right=!this.right;this.scrollRequest='preserve';this.render();return;}
+  if(action==='left'){this.left=!this.left;if(this.left&&this.isNarrow())this.right=false;this.scrollRequest='preserve';this.render();return;}
+  if(action==='right'){this.right=!this.right;if(this.right&&this.isNarrow())this.left=false;this.scrollRequest='preserve';this.render();return;}
   if(action==='toggle-inbox'){
    this.inboxOpen=!this.inboxOpen;
    this.scrollRequest='preserve';
@@ -257,13 +284,14 @@ export class BoardView {
    this.pick={group,map,ticket:undefined};
    this.hovered=undefined;
    this.right=true;
+   if(this.isNarrow())this.left=false;
    this.scrollRequest=sameGroup?'selected':'reset';
    this.render();
    return;
   }
   // 图上点票、MMF 或未开工候选卡：右栏收起时自动展开（R15），并将所选节点滚入中栏视口（R12）。
-  if(action==='candidate'&&candidate){this.pick={group:this.pick.group,candidate};this.right=true;this.scrollRequest='selected';this.render();return;}
-  if(action==='mmf'||action==='ticket'){this.pick={group:this.pick.group,map,ticket};this.right=true;this.scrollRequest='selected';this.render();}
+  if(action==='candidate'&&candidate){this.pick={group:this.pick.group,candidate};this.right=true;if(this.isNarrow())this.left=false;this.scrollRequest='selected';this.render();return;}
+  if(action==='mmf'||action==='ticket'){this.pick={group:this.pick.group,map,ticket};this.right=true;if(this.isNarrow())this.left=false;this.scrollRequest='selected';this.render();}
  }
  render() {
   const prevCenter=this.root.querySelector<HTMLElement>('.board-center');

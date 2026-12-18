@@ -379,11 +379,16 @@ test('点外部控件关闭复制列表，焦点留在该控件',()=>{
  expect(doc.querySelector('.apply-popup')).toBeNull();
  expect(doc.activeElement===control).toBe(true);
 });
-test('复制列表 Tab 与 picker 一样关闭，入口 Esc 也关闭，controls 仅在展开存在',()=>{
+test('复制列表 Tab 在对话框内循环焦点不关闭，Esc 关闭并恢复焦点，controls 仅在展开存在',()=>{
  const trigger=()=>doc.querySelector<HTMLButtonElement>('button[data-apply-from="work.planning"]')!;
  expect(trigger().hasAttribute('aria-controls')).toBe(false);
  trigger().click();
- doc.querySelector('.apply-popup input')!.dispatchEvent(new win.KeyboardEvent('keydown',{key:'Tab',bubbles:true,cancelable:true}));
+ const firstInput=doc.querySelector<HTMLInputElement>('.apply-popup input')!;
+ expect(doc.activeElement===firstInput).toBe(true);
+ firstInput.dispatchEvent(new win.KeyboardEvent('keydown',{key:'Tab',bubbles:true,cancelable:true}));
+ expect(doc.querySelector('.apply-popup')).not.toBeNull();
+ expect(doc.activeElement!==firstInput).toBe(true);
+ (doc.activeElement as HTMLElement).dispatchEvent(new win.KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));
  expect(doc.querySelector('.apply-popup')).toBeNull();expect(doc.activeElement===trigger()).toBe(true);
  expect(trigger().hasAttribute('aria-controls')).toBe(false);
  trigger().click();trigger().focus();trigger().dispatchEvent(new win.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
