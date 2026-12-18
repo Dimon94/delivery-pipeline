@@ -9,6 +9,7 @@ import {BoardView} from './board-view';
 import {budgetKeys,defaultBudget,type BudgetKey,Draft,settleProbe,cell,agentIds,GROUP_ROUTINGS,isGroupRef,type GroupRouting,type GroupValidationError,type TaskTypeValidationError,type EffortChange,type Cell,type ModelTriple,type Config,type Evidence,type ItemStatus,type ApplyRefusal} from './draft';
 import {Editor,type Snapshot,type Outcome} from './editor';
 import {instanceLabel,instanceTitle,isTestConfig,loadAppInfo,type AppInfo} from './appinfo';
+import {initSurface,type HostSurfaceState} from './surface';
 let appInfo:AppInfo|undefined;
 let appInfoLoaded=false; // 加载完成前标签留空，避免闪现“构建号未知”
 let editor:Editor|undefined;
@@ -686,6 +687,7 @@ async function read(automatic=false) {
  if(draft)void probe();
 }
 function rereadOnFocus() {
+ void surface.refresh();
  board.rereadOnFocus();
  if(shouldRereadOnFocus({ready:!!draft,reading}))void read(true);
 }
@@ -693,6 +695,7 @@ window.addEventListener('focus',rereadOnFocus);
 document.addEventListener('visibilitychange',()=>{
  if(document.visibilityState==='visible')rereadOnFocus();
 });
+const surface=initSurface({doc:document,win:window,call:()=>mygo.call<HostSurfaceState>('Host.SurfaceState')});
 // 与读取并行；无论成功或失败，来源落定后才展示引导卡与指令。
 const appInfoReady=loadAppInfo(()=>mygo.call<AppInfo>('Host.AppInfo')).then(info=>{appInfo=info;appInfoLoaded=true;});
 void board.load();

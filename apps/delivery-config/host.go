@@ -18,6 +18,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/egoist/mygo"
 )
 
 // 构建时绑定；运行时不搜索 shell PATH。
@@ -49,6 +51,23 @@ type Host struct {
 
 	linearMu     sync.Mutex
 	linearFlight *linearRefreshCall
+
+	surfacePrefs   func() mygo.ThemePreferences
+	vibrancyActive func() bool
+}
+
+// SurfaceState reports whether native vibrancy is active and whether OS
+// Reduce Transparency or Increase Contrast is enabled.
+func (h *Host) SurfaceState() SurfaceState {
+	vibrancyFn := h.vibrancyActive
+	if vibrancyFn == nil {
+		vibrancyFn = defaultVibrancyActive
+	}
+	prefsFn := h.surfacePrefs
+	if prefsFn == nil {
+		prefsFn = mygo.Theme.Preferences
+	}
+	return resolveSurfaceState(vibrancyFn(), prefsFn())
 }
 
 // AppInfo 是页面标签的数据源。Build 与 build.py 的 build_label 同格式；

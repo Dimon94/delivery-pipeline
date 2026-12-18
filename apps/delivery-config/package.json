@@ -11,11 +11,11 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "mygo-runtime": "0.7.4"
+    "mygo-runtime": "0.11.1"
   },
   "devDependencies": {
     "happy-dom": "^21.0.4",
-    "mygo-cli": "0.7.4",
+    "mygo-cli": "0.11.1",
     "typescript": "7",
     "vite": "8"
   }
