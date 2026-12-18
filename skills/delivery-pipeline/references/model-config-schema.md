@@ -175,4 +175,5 @@ CLI v11 在顶层新增 `groups`（可为空对象），并支持 `work.<id>` �
   - `members`：非空有序列表，每项为 `{agent, model, effort}` 或嵌套组引用 `{"group": "<other-group-id>"}`；校验执行 DFS 防环，拒绝循环引用。
   - `off`：成员 0-based 停用索引列表（去重、不越界）；若展开后全部成员均停用，派发直接报错阻断。
 - **工作项双模式**：`work.<id>` 可继续内联 `{agent, model, effort, fallbacks, label, hint}`，也可使用 `{group, label, hint}` 引用已有模型组。`resolve_plan` 展开模型组并按 `routing` 选定本次 `primary` 与有序 `fallbacks`，照常冻结为 `recovery_plan` 写入 lane registry（不破坏 ADR-0023 与可恢复性）。
+- **执行转发（可选 `executor`）**：任一 `work.<id>` 可加 `"executor": "<另一个 work id>"`，表示该工作模型只负责上下文、计划、验收与集成，产品文件修改一律经 worker-dispatch 交给被引用工作类型的模型执行；缺省表示自己执行。目标必须已存在、不能指向自己、且自身不能再带 `executor`（禁止链式转发）。`catalog` 输出该字段供调度方严格遵循；只改 `executor` 不改三元组，桌面保存无需新能力证据；被引用的工作类型不能删除。
 - **原子事务与能力放行**：桌面 `apply` 与 `migrate` 经同一共享事务将 v6–v10 升级到 v11；仅切换成员 `off`、排序、删除、改名或将工作绑定到已有组无需新能力证据，新增或增加组成员三元组计数须提供本次 `request_id` 的精确能力证据。

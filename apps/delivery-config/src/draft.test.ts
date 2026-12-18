@@ -234,3 +234,22 @@ test('v11 模型组：新增组、绑定工作、引用保护与离线停用成�
  expect(offline.valid()).toBe(true);
  expect(offline.candidate().groups?.['coding-pool']?.off).toEqual([1]);
 });
+test('执行转发：只指向直接执行的工作，绑定模型组与保存时保留，被引用不能删除',()=>{
+ const d=new Draft({...structuredClone(original),version:11,groups:{pool:{label:'池',routing:'order',members:[{agent:'codex',model:'exact@native',effort:'high'}],off:[]}}} as Config);
+ expect(d.executorOptions('frontend')).toContain('testing');
+ expect(d.executorOptions('frontend')).not.toContain('frontend');
+ expect(d.setTaskExecutor('frontend','testing')).toEqual({ok:true});
+ expect(d.executorOptions('testing')).toEqual([]);
+ expect(d.executorOptions('backend')).not.toContain('frontend');
+ expect(d.setTaskExecutor('backend','frontend')).toEqual({ok:false});
+ expect(d.setTaskExecutor('testing','backend')).toEqual({ok:false});
+ expect(d.canRemoveTaskType('testing')).toEqual({ok:false,reason:'executor_in_use'});
+ expect(d.removeTaskType('testing')).toEqual({ok:false,error:'executor_in_use'});
+ expect(d.bindTaskGroup('frontend','pool')).toEqual({ok:true});
+ expect(d.candidate().work.frontend?.executor).toBe('testing');
+ expect(d.bindTaskGroup('frontend',null)).toEqual({ok:true});
+ expect(d.candidate().work.frontend?.executor).toBe('testing');
+ expect(d.changes()).toContain('work.frontend');
+ expect(d.setTaskExecutor('frontend',null)).toEqual({ok:true});
+ expect(d.candidate().work.frontend?.executor).toBeUndefined();
+});

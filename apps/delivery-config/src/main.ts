@@ -153,11 +153,12 @@ function changeSummary(config:Config,path:string) {
   const prefix=meta&&(metaChanged||addedOrRemoved)?`${meta.label}${meta.hint?`（${meta.hint}）`:''}；`:'';
   const addedTag=draft&&config===draft.config&&!Object.hasOwn(draft.snapshot.work,id)?`${copy.已新增} · `:'';
   const entry=config.work[id]!;
+  const exec=entry.executor?`；${copy.转发执行给}：${draft?draft.taskMeta(entry.executor,config).label:entry.executor}`:'';
   if(entry.group){
    const gLabel=(config.groups??{})[entry.group]?.label??entry.group;
-   return `${addedTag}${prefix}${copy.使用模型组}：${gLabel}`;
+   return `${addedTag}${prefix}${copy.使用模型组}：${gLabel}${exec}`;
   }
-  return addedTag+prefix+ordered(cell(config,path));
+  return addedTag+prefix+ordered(cell(config,path))+exec;
  }
  return ordered(cell(config,path));
 }
@@ -309,12 +310,14 @@ function render() {
   const meta=draft!.taskMeta(name);
   const removeCheck=draft!.canRemoveTaskType(name);
   const removeDisabled=locked||reading||!removeCheck.ok;
-  const removeTitle=!removeCheck.ok&&removeCheck.reason==='last_task_type'?copy.至少保留一个任务类型:'';
+  const removeTitle=!removeCheck.ok&&removeCheck.reason==='last_task_type'?copy.至少保留一个任务类型:!removeCheck.ok&&removeCheck.reason==='executor_in_use'?copy.执行模型被引用:'';
   const entry=config.work[name]!;
   const bound=draft!.isGroupBound(name);
   const gids=draft!.groupIds();
   const allGroups=draft!.groups();
   const bindSelect=(gids.length||bound)?`<select class="group-bind-select" data-bind-group="${escape(name)}" ${locked||reading?'disabled':''}><option value="" ${!bound?'selected':''}>${copy.直接配置模型}</option>${gids.map(gid=>`<option value="${escape(gid)}" ${entry.group===gid?'selected':''}>${escape(copy.使用模型组)}：${escape(allGroups[gid]!.label)}</option>`).join('')}</select>`:'';
+  const execOptions=draft!.executorOptions(name);
+  const execSelect=(execOptions.length||entry.executor)?`<select class="group-bind-select" data-bind-executor="${escape(name)}" ${locked||reading?'disabled':''}><option value="" ${!entry.executor?'selected':''}>${copy.自己执行}</option>${[...new Set([...execOptions,...(entry.executor?[entry.executor]:[])])].map(id=>`<option value="${escape(id)}" ${entry.executor===id?'selected':''}>${escape(copy.转发执行给)}：${escape(draft!.taskMeta(id).label)}</option>`).join('')}</select>`:'';
   const rightArea=bound?(()=>{
    const g=allGroups[entry.group!];
    const models=g?.members.flatMap((m,i)=>g.off.includes(i)?[]:[isGroupRef(m)?allGroups[m.group]?.label:summary(m)])??[];
@@ -322,7 +325,7 @@ function render() {
    const text=g?(active?`${copy.使用模型组}：${g.label} · ${models.join(" → ")}`:`${g.label} · ${copy.无启用成员}`):entry.group!;
    return `<div class="group-binding-summary">${escape(text)}</div>`;
   })():`${fields(entry,`work.${name}`)}${foot(`work.${name}`,entry,takeoverText(`work.${name}`))}`;
-  return `<div class="task-row ${rowClass(`work.${name}`)}" data-task-row="${escape(name)}"><span class="task-label"><span>${escape(meta.label)}${meta.hint?`<small class="task-hint">${escape(meta.hint)}</small>`:''}${bound?'':queueChip(`work.${name}`)}${bindSelect}<button class="plain task-action" data-edit-task="${escape(name)}" ${locked||reading?'disabled':''}>${copy.编辑}</button><button class="plain task-action task-remove" data-remove-task="${escape(name)}" ${removeDisabled?'disabled':''} ${removeTitle?`title="${escape(removeTitle)}"`:''}>${copy.删除}</button>${!bound&&entry.agent&&entry.model&&entry.effort&&workIds.length>1?`<button class="plain apply-trigger" aria-label="${escape(applyTriggerLabel(meta.label))}" aria-haspopup="dialog" aria-expanded="false" data-apply-from="work.${escape(name)}">${copy.复制到其他工作}</button>`:''}</span></span>${rightArea}</div>${bound?'':queueFields(config,`work.${name}`)}`;
+  return `<div class="task-row ${rowClass(`work.${name}`)}" data-task-row="${escape(name)}"><span class="task-label"><span>${escape(meta.label)}${meta.hint?`<small class="task-hint">${escape(meta.hint)}</small>`:''}${bound?'':queueChip(`work.${name}`)}${bindSelect}${execSelect}<button class="plain task-action" data-edit-task="${escape(name)}" ${locked||reading?'disabled':''}>${copy.编辑}</button><button class="plain task-action task-remove" data-remove-task="${escape(name)}" ${removeDisabled?'disabled':''} ${removeTitle?`title="${escape(removeTitle)}"`:''}>${copy.删除}</button>${!bound&&entry.agent&&entry.model&&entry.effort&&workIds.length>1?`<button class="plain apply-trigger" aria-label="${escape(applyTriggerLabel(meta.label))}" aria-haspopup="dialog" aria-expanded="false" data-apply-from="work.${escape(name)}">${copy.复制到其他工作}</button>`:''}</span></span>${rightArea}</div>${bound?'':queueFields(config,`work.${name}`)}`;
  }).join(''):'';
  const modeKeys=config?Object.keys(config.modes):[];
 
@@ -412,6 +415,10 @@ function render() {
  document.querySelectorAll<HTMLSelectElement>('select[data-bind-group]').forEach(sel=>sel.addEventListener('change',()=>{
   const taskId=sel.dataset.bindGroup!;
   draft!.bindTaskGroup(taskId,sel.value||null);
+  saved='';effortNote=undefined;render();
+ }));
+ document.querySelectorAll<HTMLSelectElement>('select[data-bind-executor]').forEach(sel=>sel.addEventListener('change',()=>{
+  draft!.setTaskExecutor(sel.dataset.bindExecutor!,sel.value||null);
   saved='';effortNote=undefined;render();
  }));
  document.querySelector('#cancel-group-dialog')?.addEventListener('click',()=>{groupDialog=undefined;render();});

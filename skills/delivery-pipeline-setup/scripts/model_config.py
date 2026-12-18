@@ -258,16 +258,17 @@ def _v11_work_errors(work: object, groups: object, agents: set[str]) -> list[str
         if not isinstance(entry, dict):
             errors.append(f"{prefix} must be an object")
             continue
+        fields = set(entry) - {"executor"}
         if "group" in entry:
-            if set(entry) != group_fields:
-                errors.append(f"{prefix} must define exactly {sorted(group_fields)}")
+            if fields != group_fields:
+                errors.append(f"{prefix} must define exactly {sorted(group_fields)} (+ optional executor)")
                 continue
             ref = entry.get("group")
             if not isinstance(ref, str) or ref not in valid_groups:
                 errors.append(f"{prefix}.group references unknown group: {ref}")
         else:
-            if set(entry) != inline_fields:
-                errors.append(f"{prefix} must define exactly {sorted(inline_fields)}")
+            if fields != inline_fields:
+                errors.append(f"{prefix} must define exactly {sorted(inline_fields)} (+ optional executor)")
                 continue
             errors.extend(
                 _cell_errors(
@@ -283,6 +284,14 @@ def _v11_work_errors(work: object, groups: object, agents: set[str]) -> list[str
         hint = entry.get("hint")
         if not isinstance(hint, str) or hint.strip().lower() == "unknown":
             errors.append(f"{prefix}.hint must be a known string")
+        if "executor" in entry:
+            target = entry["executor"]
+            if not isinstance(target, str) or target not in work:
+                errors.append(f"{prefix}.executor references unknown work type: {target}")
+            elif target == task:
+                errors.append(f"{prefix}.executor cannot reference itself")
+            elif isinstance(work[target], dict) and "executor" in work[target]:
+                errors.append(f"{prefix}.executor target work.{target} must execute directly (no executor chain)")
     return errors
 
 
@@ -399,7 +408,8 @@ def task_catalog(document: dict) -> list[dict[str, str]]:
     """导出给协调器 Agent 阅读的纯文本任务目录（id / label / hint）。"""
     work = normalize_work_entries(document)
     return [
-        {"id": task, "label": entry["label"], "hint": entry["hint"]}
+        {"id": task, "label": entry["label"], "hint": entry["hint"],
+         **({"executor": entry["executor"]} if "executor" in entry else {})}
         for task, entry in work.items()
     ]
 
@@ -3087,6 +3097,25 @@ def self_test() -> list[str]:
         v11_doc["work"]["second-check"] = {"group": "diff-pool", "label": "跨厂商复核", "hint": "避免同厂商"}
         if validate_document(v11_doc):
             failures.append("valid v11 config with nested groups was rejected: " + "; ".join(validate_document(v11_doc)))
+        # 执行转发：executor 指向另一个直接执行的工作类型；未知、自指、链式均拒绝。
+        exec_doc = copy.deepcopy(v11_doc)
+        planner, executor = list(exec_doc["work"])[:2]
+        exec_doc["work"][planner]["executor"] = executor
+        if validate_document(exec_doc):
+            failures.append("valid executor forwarding was rejected: " + "; ".join(validate_document(exec_doc)))
+        if next(i for i in task_catalog(exec_doc) if i["id"] == planner).get("executor") != executor:
+            failures.append("catalog did not expose executor forwarding")
+        if any("executor" in i for i in task_catalog(v11_doc)):
+            failures.append("catalog invented executor for unforwarded work")
+        for bad, why in (("missing-task", "unknown"), (planner, "itself")):
+            broken = copy.deepcopy(exec_doc)
+            broken["work"][planner]["executor"] = bad
+            if not any(why in e for e in validate_document(broken)):
+                failures.append(f"executor {why} reference was accepted")
+        chained = copy.deepcopy(exec_doc)
+        chained["work"][executor]["executor"] = list(chained["work"])[2]
+        if not any("executor chain" in e for e in validate_document(chained)):
+            failures.append("executor chain was accepted")
         state_file = Path(directory) / "route-state.json"
         r1 = resolve_plan(v11_doc, "advisory-doc", output_mode="artifact", route_state=state_file)
         r2 = resolve_plan(v11_doc, "advisory-doc", output_mode="artifact", route_state=state_file)

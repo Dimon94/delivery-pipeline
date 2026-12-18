@@ -17,8 +17,8 @@ export function isGroupRef(member:GroupMember):member is {group:string} {
 }
 export const RESERVED_TASK_IDS = new Set(['review','map','all']);
 export type TaskTypeMeta = {label:string; hint:string};
-export type WorkCell = Cell & Partial<TaskTypeMeta> & {purpose?:string; group?:string};
-export type TaskTypeValidationError = 'invalid_id'|'reserved_id'|'duplicate_id'|'empty_label'|'last_task_type';
+export type WorkCell = Cell & Partial<TaskTypeMeta> & {purpose?:string; group?:string; executor?:string};
+export type TaskTypeValidationError = 'invalid_id'|'reserved_id'|'duplicate_id'|'empty_label'|'last_task_type'|'executor_in_use';
 export type AddTaskTypeInput = {id:string; label:string; hint?:string; agent?:string; model?:string; effort?:string; fallbacks?:ModelTriple[]; group?:string};
 export const DEFAULT_TASK_META: Record<string, TaskTypeMeta> = {
  planning: {label:'规划', hint:'拆需求、定方案'},
@@ -187,7 +187,7 @@ export class Draft {
   const meta=this.taskMeta(taskId);
   if(groupId){
    if(!Object.hasOwn(this.groups(),groupId))return {ok:false};
-   this.config.work[taskId]={agent:'',model:'',effort:'',group:groupId,label:meta.label,hint:meta.hint};
+   this.config.work[taskId]={agent:'',model:'',effort:'',group:groupId,label:meta.label,hint:meta.hint,...this.executorField(taskId)};
    return {ok:true};
   }
   const prevGroupId=this.config.work[taskId]?.group;
@@ -200,7 +200,27 @@ export class Draft {
    fallbacks:[],
    label:meta.label,
    hint:meta.hint,
+   ...this.executorField(taskId),
   };
+  return {ok:true};
+ }
+ executorField(id:string, source:Config=this.config):{executor?:string} {
+  const target=source.work[id]?.executor;
+  return typeof target==='string'?{executor:target}:{};
+ }
+ executorReferrers(id:string):string[] {
+  return this.workIds().filter(other=>this.config.work[other]?.executor===id);
+ }
+ executorOptions(id:string):string[] {
+  if(this.executorReferrers(id).length)return [];
+  return this.workIds().filter(other=>other!==id&&!this.config.work[other]?.executor);
+ }
+ setTaskExecutor(id:string, target:string|null):{ok:true}|{ok:false} {
+  const entry=this.config.work[id];
+  if(!entry)return {ok:false};
+  if(target===null){delete entry.executor;return {ok:true};}
+  if(!this.executorOptions(id).includes(target))return {ok:false};
+  entry.executor=target;
   return {ok:true};
  }
  taskMeta(id:string, source:Config=this.config):TaskTypeMeta {
@@ -210,9 +230,10 @@ export class Draft {
   const hint=typeof entry?.hint==='string'?entry.hint:fallback?.hint??'';
   return {label,hint};
  }
- canRemoveTaskType(id:string):{ok:true}|{ok:false;reason:'last_task_type'|'not_found'} {
+ canRemoveTaskType(id:string):{ok:true}|{ok:false;reason:'last_task_type'|'not_found'|'executor_in_use'} {
   if(!Object.hasOwn(this.config.work,id))return {ok:false,reason:'not_found'};
   if(this.workIds().length<=1)return {ok:false,reason:'last_task_type'};
+  if(this.executorReferrers(id).length)return {ok:false,reason:'executor_in_use'};
   return {ok:true};
  }
  addTaskType(input:AddTaskTypeInput):{ok:true}|{ok:false;error:TaskTypeValidationError} {
@@ -243,7 +264,7 @@ export class Draft {
  }
  removeTaskType(id:string):{ok:true}|{ok:false;error:TaskTypeValidationError} {
   const res=this.canRemoveTaskType(id);
-  if(!res.ok)return {ok:false,error:res.reason==='last_task_type'?'last_task_type':'invalid_id'};
+  if(!res.ok)return {ok:false,error:res.reason==='not_found'?'invalid_id':res.reason};
   delete this.config.work[id];
   return {ok:true};
  }
@@ -277,7 +298,7 @@ export class Draft {
   if(!entry)return undefined;
   const meta=this.taskMeta(id,source);
   if(this.isGroupBound(id,source)){
-   return {group:entry.group!,label:meta.label,hint:meta.hint};
+   return {group:entry.group!,label:meta.label,hint:meta.hint,...this.executorField(id,source)};
   }
   return {
    agent:entry.agent,
@@ -286,6 +307,7 @@ export class Draft {
    fallbacks:entry.fallbacks??[],
    label:meta.label,
    hint:meta.hint,
+   ...this.executorField(id,source),
   };
  }
  changes() {
@@ -312,7 +334,7 @@ export class Draft {
    const meta=this.taskMeta(id,result);
    const entry=result.work[id]!;
    if(this.isGroupBound(id,result)){
-    result.work[id]={group:entry.group!,label:meta.label,hint:meta.hint} as unknown as WorkCell;
+    result.work[id]={group:entry.group!,label:meta.label,hint:meta.hint,...this.executorField(id,result)} as unknown as WorkCell;
    } else {
     entry.label=meta.label;
     entry.hint=meta.hint;
