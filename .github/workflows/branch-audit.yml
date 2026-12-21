@@ -1,0 +1,415 @@
+name: Reusable Branch Audit and Merged-Branch Pruning
+
+on:
+  workflow_call:
+    inputs:
+      stale_days:
+        description: Age threshold in days for flagging stale unmerged branches
+        required: false
+        type: number
+        default: 30
+      merged_grace_days:
+        description: Grace window in days before already-merged branches are pruned
+        required: false
+        type: number
+        default: 7
+      prune_merged:
+        description: Enable pruning of qualifying already-merged remote branches
+        required: false
+        type: boolean
+        default: false
+      dry_run:
+        description: Preview audit and pruning candidates without deleting any remote branches
+        required: false
+        type: boolean
+        default: true
+      default_branch:
+        description: Default branch override (defaults to repository default branch)
+        required: false
+        type: string
+        default: ""
+    outputs:
+      unmerged_checked_count:
+        description: Number of unmerged candidate branches inspected
+        value: ${{ jobs.audit.outputs.unmerged_checked_count }}
+      unmerged_flagged_count:
+        description: Number of unmerged branches flagged as stale or conflicting
+        value: ${{ jobs.audit.outputs.unmerged_flagged_count }}
+      orphaned_unmerged_count:
+        description: Number of unmerged branches without an open pull request
+        value: ${{ jobs.audit.outputs.orphaned_unmerged_count }}
+      prune_candidates_count:
+        description: Number of already-merged remote branches eligible for pruning
+        value: ${{ jobs.audit.outputs.prune_candidates_count }}
+
+jobs:
+  audit:
+    name: Audit remote branches
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      unmerged_checked_count: ${{ steps.audit.outputs.unmerged_checked_count }}
+      unmerged_flagged_count: ${{ steps.audit.outputs.unmerged_flagged_count }}
+      orphaned_unmerged_count: ${{ steps.audit.outputs.orphaned_unmerged_count }}
+      prune_candidates_count: ${{ steps.audit.outputs.prune_candidates_count }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Audit unmerged and merged remote branches
+        id: audit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ inputs.default_branch || github.event.repository.default_branch || 'main' }}
+          STALE_DAYS: ${{ inputs.stale_days }}
+          MERGED_GRACE_DAYS: ${{ inputs.merged_grace_days }}
+          PRUNE_MERGED: ${{ inputs.prune_merged }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+
+          if [[ "${SKIP_FETCH:-false}" != "true" ]]; then
+            git fetch --prune --no-tags origin '+refs/heads/*:refs/remotes/origin/*'
+          fi
+
+          default_ref="origin/${DEFAULT_BRANCH}"
+          now_ts="${NOW_TS:-$(date -u +%s)}"
+          stale_cutoff=$((STALE_DAYS * 86400))
+          grace_cutoff=$((MERGED_GRACE_DAYS * 86400))
+
+          is_protected_ref() {
+            local ref="$1"
+            case "$ref" in
+              origin|origin/HEAD|"$default_ref"|origin/stitch/pr-assets|origin/release/*|origin/release-*|origin/releases/*)
+                return 0
+                ;;
+              *)
+                return 1
+                ;;
+            esac
+          }
+
+          open_prs_file=$(mktemp)
+          trap 'rm -f "$open_prs_file"' EXIT
+
+          if [[ -n "${OPEN_PRS_JSON:-}" ]]; then
+            cp "$OPEN_PRS_JSON" "$open_prs_file"
+          else
+            gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls?state=open&per_page=100" | jq -s 'add // []' > "$open_prs_file"
+          fi
+
+          declare -A open_pr_number=()
+          declare -A open_pr_url=()
+          while IFS=$'\t' read -r head_ref pr_num pr_url; do
+            [[ -z "$head_ref" ]] && continue
+            if [[ -z "${open_pr_number[$head_ref]:-}" ]]; then
+              open_pr_number["$head_ref"]="#${pr_num}"
+              open_pr_url["$head_ref"]="${pr_url}"
+            else
+              open_pr_number["$head_ref"]="${open_pr_number[$head_ref]}, #${pr_num}"
+            fi
+          done < <(
+            jq -r --arg repo "$GITHUB_REPOSITORY" '
+              .[]
+              | select((.head.repo.full_name // "") == $repo)
+              | [.head.ref, (.number | tostring), (.html_url // "")]
+              | @tsv
+            ' "$open_prs_file"
+          )
+
+          unmerged_checked=0
+          unmerged_flagged=0
+          open_pr_unmerged_count=0
+          open_pr_flagged_count=0
+          orphaned_unmerged_count=0
+          conflicting_count=0
+
+          orphaned_rows=""
+          open_pr_flagged_rows=""
+
+          while IFS=$'\t' read -r ref short_sha commit_ts commit_date; do
+            [[ -z "$ref" ]] && continue
+            if is_protected_ref "$ref"; then
+              continue
+            fi
+
+            unmerged_checked=$((unmerged_checked + 1))
+            branch="${ref#origin/}"
+            age_secs=$((now_ts - commit_ts))
+            age_days=$((age_secs / 86400))
+
+            reasons=()
+            if (( age_secs > stale_cutoff )); then
+              reasons+=("age>${STALE_DAYS}d")
+            fi
+
+            conflict_status="clean"
+            if ! git merge-tree --write-tree --no-messages "$default_ref" "$ref" >/dev/null 2>&1; then
+              conflict_status="conflict"
+              conflicting_count=$((conflicting_count + 1))
+              reasons+=("merge-conflict")
+            fi
+
+            ws_status="pass"
+            if ! git diff --check "${default_ref}...${ref}" >/dev/null 2>&1; then
+              ws_status="fail"
+              reasons+=("diff-check-fail")
+            fi
+
+            reason_list="none"
+            if (( ${#reasons[@]} > 0 )); then
+              unmerged_flagged=$((unmerged_flagged + 1))
+              reason_list=$(IFS=', '; echo "${reasons[*]}")
+            fi
+
+            if [[ -n "${open_pr_number[$branch]:-}" ]]; then
+              open_pr_unmerged_count=$((open_pr_unmerged_count + 1))
+              pr_label="${open_pr_number[$branch]}"
+              if [[ -n "${open_pr_url[$branch]:-}" && "$pr_label" != *", "* ]]; then
+                pr_cell="[${pr_label}](${open_pr_url[$branch]})"
+              else
+                pr_cell="${pr_label}"
+              fi
+              if (( ${#reasons[@]} > 0 )); then
+                open_pr_flagged_count=$((open_pr_flagged_count + 1))
+                open_pr_flagged_rows+=$'\n'"| \`${ref}\` | ${pr_cell} | \`${short_sha}\` | ${commit_date} | ${age_days}d | ${conflict_status} | ${ws_status} | ${reason_list} |"
+              fi
+            else
+              orphaned_unmerged_count=$((orphaned_unmerged_count + 1))
+              orphaned_rows+=$'\n'"| \`${ref}\` | \`${short_sha}\` | ${commit_date} | ${age_days}d | ${conflict_status} | ${ws_status} | ${reason_list} |"
+            fi
+          done < <(git for-each-ref --no-merged="$default_ref" --format='%(refname:short)%09%(objectname:short)%09%(committerdate:unix)%09%(committerdate:short)' refs/remotes/origin)
+
+          merged_eligible_count=0
+          merged_grace_count=0
+          merged_open_pr_count=0
+          merged_eligible_rows=""
+          merged_grace_rows=""
+
+          if [[ "$DRY_RUN" == "true" ]]; then
+            prune_action_label="would-prune (dry-run)"
+          elif [[ "$PRUNE_MERGED" == "true" ]]; then
+            prune_action_label="queued-for-prune"
+          else
+            prune_action_label="audit-only (prune_merged=false)"
+          fi
+
+          while IFS=$'\t' read -r ref full_sha commit_ts commit_date; do
+            [[ -z "$ref" ]] && continue
+            if is_protected_ref "$ref"; then
+              continue
+            fi
+
+            branch="${ref#origin/}"
+            if [[ -n "${open_pr_number[$branch]:-}" ]]; then
+              merged_open_pr_count=$((merged_open_pr_count + 1))
+              continue
+            fi
+
+            age_secs=$((now_ts - commit_ts))
+            age_days=$((age_secs / 86400))
+
+            if (( age_secs >= grace_cutoff )); then
+              merged_eligible_count=$((merged_eligible_count + 1))
+              merged_eligible_rows+=$'\n'"| \`${ref}\` | \`${full_sha}\` | ${commit_date} | ${age_days}d | ${prune_action_label} |"
+            else
+              merged_grace_count=$((merged_grace_count + 1))
+              merged_grace_rows+=$'\n'"| \`${ref}\` | \`${full_sha}\` | ${commit_date} | ${age_days}d | within-${MERGED_GRACE_DAYS}d-grace |"
+            fi
+          done < <(git for-each-ref --merged="$default_ref" --format='%(refname:short)%09%(objectname)%09%(committerdate:unix)%09%(committerdate:short)' refs/remotes/origin)
+
+          if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
+            {
+              echo "unmerged_checked_count=${unmerged_checked}"
+              echo "unmerged_flagged_count=${unmerged_flagged}"
+              echo "orphaned_unmerged_count=${orphaned_unmerged_count}"
+              echo "prune_candidates_count=${merged_eligible_count}"
+            } >> "$GITHUB_OUTPUT"
+          fi
+
+          {
+            echo "## Branch Audit Summary"
+            echo ""
+            echo "- Default branch: \`${default_ref}\`"
+            echo "- Mode: \`dry_run=${DRY_RUN}\`, \`prune_merged=${PRUNE_MERGED}\`"
+            echo "- Stale threshold: > ${STALE_DAYS} days, \`git merge-tree\` conflict, or \`git diff --check\` failure"
+            echo "- Merged-branch grace window: ${MERGED_GRACE_DAYS} days"
+            echo "- Protected refs: \`${default_ref}\`, \`origin/HEAD\`, \`origin/stitch/pr-assets\`, \`origin/release/*\`, \`origin/release-*\`, \`origin/releases/*\`"
+            echo "- Unmerged candidate branches inspected: ${unmerged_checked} (open PR: ${open_pr_unmerged_count}, orphaned: ${orphaned_unmerged_count})"
+            echo "- Unmerged branches flagged (stale/conflicting/diff-check): ${unmerged_flagged} (conflicting: ${conflicting_count})"
+            echo "- Merged branches eligible for pruning: ${merged_eligible_count} (within grace window: ${merged_grace_count}, skipped with open PR: ${merged_open_pr_count})"
+            echo ""
+
+            echo "### Orphaned Unmerged Branches (No Open PR — Manual Review)"
+            echo ""
+            if (( orphaned_unmerged_count == 0 )); then
+              echo "No orphaned unmerged remote branches detected."
+            else
+              echo "| Branch | Commit | Last Commit | Age | Merge Check | Diff Check | Reasons |"
+              echo "| --- | --- | --- | --- | --- | --- | --- |"
+              printf '%s\n' "${orphaned_rows#$'\n'}"
+            fi
+            echo ""
+
+            echo "### Flagged Open-PR Unmerged Branches"
+            echo ""
+            if (( open_pr_flagged_count == 0 )); then
+              echo "No stale or conflicting open-PR branches detected."
+            else
+              echo "| Branch | Open PR | Commit | Last Commit | Age | Merge Check | Diff Check | Reasons |"
+              echo "| --- | --- | --- | --- | --- | --- | --- | --- |"
+              printf '%s\n' "${open_pr_flagged_rows#$'\n'}"
+            fi
+            echo ""
+
+            echo "### Merged Remote Branches Eligible for Pruning"
+            echo ""
+            if (( merged_eligible_count == 0 )); then
+              echo "No already-merged remote branches outside the ${MERGED_GRACE_DAYS}-day grace window."
+            else
+              echo "| Branch | Commit SHA | Last Commit | Age | Action |"
+              echo "| --- | --- | --- | --- | --- |"
+              printf '%s\n' "${merged_eligible_rows#$'\n'}"
+            fi
+
+            if (( merged_grace_count > 0 )); then
+              echo ""
+              echo "### Merged Remote Branches Within Grace Window"
+              echo ""
+              echo "| Branch | Commit SHA | Last Commit | Age | Status |"
+              echo "| --- | --- | --- | --- | --- |"
+              printf '%s\n' "${merged_grace_rows#$'\n'}"
+            fi
+          } | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+
+  prune-merged:
+    name: Prune qualifying merged branches
+    needs: [audit]
+    if: ${{ inputs.prune_merged && !inputs.dry_run && needs.audit.outputs.prune_candidates_count != '0' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+      - name: Delete qualifying merged remote branches
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ inputs.default_branch || github.event.repository.default_branch || 'main' }}
+          MERGED_GRACE_DAYS: ${{ inputs.merged_grace_days }}
+        run: |
+          set -euo pipefail
+
+          if [[ "${SKIP_FETCH:-false}" != "true" ]]; then
+            git fetch --prune --no-tags origin '+refs/heads/*:refs/remotes/origin/*'
+          fi
+
+          default_ref="origin/${DEFAULT_BRANCH}"
+          now_ts="${NOW_TS:-$(date -u +%s)}"
+          grace_cutoff=$((MERGED_GRACE_DAYS * 86400))
+
+          is_protected_ref() {
+            local ref="$1"
+            case "$ref" in
+              origin|origin/HEAD|"$default_ref"|origin/stitch/pr-assets|origin/release/*|origin/release-*|origin/releases/*)
+                return 0
+                ;;
+              *)
+                return 1
+                ;;
+            esac
+          }
+
+          open_prs_file=$(mktemp)
+          trap 'rm -f "$open_prs_file"' EXIT
+
+          if [[ -n "${OPEN_PRS_JSON:-}" ]]; then
+            cp "$OPEN_PRS_JSON" "$open_prs_file"
+          else
+            gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls?state=open&per_page=100" | jq -s 'add // []' > "$open_prs_file"
+          fi
+
+          declare -A open_pr_branches=()
+          while IFS= read -r head_ref; do
+            [[ -z "$head_ref" ]] && continue
+            open_pr_branches["$head_ref"]=1
+          done < <(
+            jq -r --arg repo "$GITHUB_REPOSITORY" '
+              .[]
+              | select((.head.repo.full_name // "") == $repo)
+              | .head.ref
+            ' "$open_prs_file"
+          )
+
+          deleted_count=0
+          failed_count=0
+          deleted_rows=""
+          failed_rows=""
+
+          while IFS=$'\t' read -r ref full_sha commit_ts commit_date; do
+            [[ -z "$ref" ]] && continue
+            if is_protected_ref "$ref"; then
+              continue
+            fi
+
+            branch="${ref#origin/}"
+            if [[ -n "${open_pr_branches[$branch]:-}" ]]; then
+              continue
+            fi
+
+            age_secs=$((now_ts - commit_ts))
+            if (( age_secs < grace_cutoff )); then
+              continue
+            fi
+
+            if ! git merge-base --is-ancestor "$full_sha" "$default_ref"; then
+              continue
+            fi
+
+            age_days=$((age_secs / 86400))
+            if git push origin --force-with-lease="refs/heads/${branch}:${full_sha}" ":refs/heads/${branch}"; then
+              deleted_count=$((deleted_count + 1))
+              deleted_rows+=$'\n'"| \`${ref}\` | \`${full_sha}\` | ${commit_date} | ${age_days}d | deleted |"
+            else
+              failed_count=$((failed_count + 1))
+              failed_rows+=$'\n'"| \`${ref}\` | \`${full_sha}\` | ${commit_date} | ${age_days}d | delete-failed |"
+            fi
+          done < <(git for-each-ref --merged="$default_ref" --format='%(refname:short)%09%(objectname)%09%(committerdate:unix)%09%(committerdate:short)' refs/remotes/origin)
+
+          {
+            echo "## Merged-Branch Pruning Results"
+            echo ""
+            echo "- Default branch: \`${default_ref}\`"
+            echo "- Grace window: ${MERGED_GRACE_DAYS} days"
+            echo "- Merged branches deleted: ${deleted_count}"
+            echo "- Failed deletions: ${failed_count}"
+            echo ""
+            if (( deleted_count == 0 )); then
+              echo "No merged remote branches were deleted."
+            else
+              echo "| Deleted Branch | Commit SHA | Last Commit | Age | Status |"
+              echo "| --- | --- | --- | --- | --- |"
+              printf '%s\n' "${deleted_rows#$'\n'}"
+            fi
+            if (( failed_count > 0 )); then
+              echo ""
+              echo "### Failed Deletions"
+              echo ""
+              echo "| Branch | Commit SHA | Last Commit | Age | Status |"
+              echo "| --- | --- | --- | --- | --- |"
+              printf '%s\n' "${failed_rows#$'\n'}"
+            fi
+          } | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+
+          if (( failed_count > 0 )); then
+            exit 1
+          fi
