@@ -1,0 +1,163 @@
+name: Reusable PR Conflict Guard
+
+on:
+  workflow_call:
+    inputs:
+      fail_on_main_conflict:
+        description: Fail the check when the PR conflicts directly with its base ref
+        required: false
+        type: boolean
+        default: false
+      fail_on_peer_conflict:
+        description: Fail the check when the PR conflicts with any open peer PR via git merge-tree
+        required: false
+        type: boolean
+        default: false
+      fail_on_zero_diff:
+        description: Fail the check when merging the PR produces zero net diff against base
+        required: false
+        type: boolean
+        default: false
+      fail_on_fetch_error:
+        description: Fail the check when one or more open peer PR refs fail to fetch
+        required: false
+        type: boolean
+        default: false
+      base_ref:
+        description: Optional base git ref override
+        required: false
+        type: string
+        default: ""
+      post_comment:
+        description: Sync labels and post or update the idempotent PR conflict summary comment
+        required: false
+        type: boolean
+        default: true
+      guard_ref:
+        description: Git ref or 40-character SHA of Dimon94/delivery-pipeline for scripts/pr-conflict-guard.py
+        required: false
+        type: string
+        default: "main"
+
+jobs:
+  conflict-guard:
+    name: PR conflict guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
+    steps:
+      - name: Checkout caller repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+      - name: Checkout shared conflict guard script
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: Dimon94/delivery-pipeline
+          ref: ${{ inputs.guard_ref }}
+          sparse-checkout: |
+            scripts/pr-conflict-guard.py
+          sparse-checkout-cone-mode: false
+          path: _pr_conflict_guard_tools
+          persist-credentials: false
+      - name: Set up Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: Fetch open peer pull requests and evaluate merge-tree conflicts
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          INPUT_BASE_REF: ${{ inputs.base_ref }}
+          PR_BASE_BRANCH: ${{ github.event.pull_request.base.ref }}
+          MERGE_GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          FAIL_ON_MAIN: ${{ inputs.fail_on_main_conflict }}
+          FAIL_ON_PEER: ${{ inputs.fail_on_peer_conflict }}
+          FAIL_ON_ZERO_DIFF: ${{ inputs.fail_on_zero_diff }}
+          FAIL_ON_FETCH_ERROR: ${{ inputs.fail_on_fetch_error }}
+        run: |
+          set -euo pipefail
+
+          SCRIPT="_pr_conflict_guard_tools/scripts/pr-conflict-guard.py"
+
+          if [[ -n "$INPUT_BASE_REF" ]]; then
+            BASE_REF="$INPUT_BASE_REF"
+          elif [[ "$EVENT_NAME" == "merge_group" ]]; then
+            BASE_REF="$MERGE_GROUP_BASE_SHA"
+          elif [[ -n "$PR_BASE_BRANCH" ]]; then
+            BASE_REF="origin/${PR_BASE_BRANCH}"
+          else
+            BASE_REF="origin/${DEFAULT_BRANCH:-main}"
+          fi
+
+          if [[ "$EVENT_NAME" == "pull_request" && -n "$PR_HEAD_SHA" ]]; then
+            HEAD_REF="$PR_HEAD_SHA"
+          else
+            HEAD_REF="HEAD"
+          fi
+
+          python3 "$SCRIPT" list-open-prs --json-out /tmp/open-prs.json
+
+          FETCH_ARGS=(--repo-dir . --peers-json /tmp/open-prs.json --json-out /tmp/fetch-peers.json)
+          if [[ -n "$PR_NUMBER" ]]; then
+            FETCH_ARGS+=(--pr-number "$PR_NUMBER")
+          fi
+          python3 "$SCRIPT" fetch-peers "${FETCH_ARGS[@]}"
+
+          CHECK_ARGS=(
+            --repo-dir .
+            --base-ref "$BASE_REF"
+            --head-ref "$HEAD_REF"
+            --peers-json /tmp/open-prs.json
+            --fetch-errors-json /tmp/fetch-peers.json
+            --json-out /tmp/pr-conflict-report.json
+            --markdown-out /tmp/pr-conflict-report.md
+          )
+          if [[ -n "$PR_NUMBER" ]]; then
+            CHECK_ARGS+=(--pr-number "$PR_NUMBER")
+          fi
+          if [[ "$FAIL_ON_MAIN" == "true" ]]; then
+            CHECK_ARGS+=(--fail-on-main-conflict)
+          fi
+          if [[ "$FAIL_ON_PEER" == "true" ]]; then
+            CHECK_ARGS+=(--fail-on-peer-conflict)
+          fi
+          if [[ "$FAIL_ON_ZERO_DIFF" == "true" ]]; then
+            CHECK_ARGS+=(--fail-on-zero-diff)
+          fi
+          if [[ "$FAIL_ON_FETCH_ERROR" == "true" ]]; then
+            CHECK_ARGS+=(--fail-on-fetch-error)
+          fi
+
+          set +e
+          python3 "$SCRIPT" check-pr "${CHECK_ARGS[@]}"
+          CHECK_RC=$?
+          set -e
+
+          if [[ -f /tmp/pr-conflict-report.md ]]; then
+            cat /tmp/pr-conflict-report.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+          exit "$CHECK_RC"
+      - name: Sync labels and conflict summary comment
+        if: (success() || failure()) && inputs.post_comment && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          if [[ ! -f /tmp/pr-conflict-report.json ]]; then
+            exit 0
+          fi
+          python3 _pr_conflict_guard_tools/scripts/pr-conflict-guard.py sync-github \
+            --pr-number "$PR_NUMBER" \
+            --report-json /tmp/pr-conflict-report.json \
+            --markdown-in /tmp/pr-conflict-report.md
