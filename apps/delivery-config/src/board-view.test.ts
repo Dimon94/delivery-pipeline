@@ -793,3 +793,125 @@ test('P-1 R10 前端节流 60 秒按 attempted_at（含 failed/partial），手�
 
  boxOk90.remove();boxFail30.remove();
 });
+
+test('窄窗口（480px/720px）默认收起左右栏，只允许单侧抽屉展开，缩放进入窄窗口自动收起',async()=>{
+ const {BoardView}=await import('./board-view');
+ const origWidth=win.innerWidth;
+ const setWidth=(w:number)=>Object.defineProperty(win,'innerWidth',{value:w,configurable:true});
+ const box480=doc.createElement('div');
+ const box720=doc.createElement('div');
+ const boxResize=doc.createElement('div');
+ doc.body.append(box480,box720,boxResize);
+ try {
+  setWidth(480);
+  const v480=new BoardView(box480 as unknown as HTMLElement,{read:async()=>sample,openSettings(){}});
+  await v480.load();
+  expect(v480.left).toBe(false);
+  expect(v480.right).toBe(false);
+  expect(box480.querySelector<HTMLElement>('#board-left')!.hidden).toBe(true);
+  expect(box480.querySelector<HTMLElement>('#board-right')!.hidden).toBe(true);
+  expect(box480.querySelector<HTMLElement>('.board-grid')!.dataset.left).toBe('closed');
+  expect(box480.querySelector<HTMLElement>('.board-grid')!.dataset.right).toBe('closed');
+
+  box480.querySelector<HTMLButtonElement>('header [data-board="left"]')!.click();
+  expect(v480.left).toBe(true);
+  expect(v480.right).toBe(false);
+  expect(box480.querySelector<HTMLElement>('#board-left')!.hidden).toBe(false);
+  expect(box480.querySelector<HTMLElement>('#board-right')!.hidden).toBe(true);
+
+  box480.querySelector<HTMLButtonElement>('header [data-board="right"]')!.click();
+  expect(v480.left).toBe(false);
+  expect(v480.right).toBe(true);
+  expect(box480.querySelector<HTMLElement>('#board-left')!.hidden).toBe(true);
+  expect(box480.querySelector<HTMLElement>('#board-right')!.hidden).toBe(false);
+
+  box480.querySelector<HTMLButtonElement>('header [data-board="left"]')!.click();
+  expect(v480.left).toBe(true);
+  expect(v480.right).toBe(false);
+  box480.querySelector<HTMLElement>('.graph-ticket[data-ticket="02"]')!.click();
+  expect(v480.left).toBe(false);
+  expect(v480.right).toBe(true);
+
+  setWidth(720);
+  const v720=new BoardView(box720 as unknown as HTMLElement,{read:async()=>sample,openSettings(){}});
+  await v720.load();
+  expect(v720.left).toBe(false);
+  expect(v720.right).toBe(false);
+
+  setWidth(1440);
+  const vResize=new BoardView(boxResize as unknown as HTMLElement,{read:async()=>sample,openSettings(){}});
+  await vResize.load();
+  expect(vResize.left).toBe(true);
+  expect(vResize.right).toBe(true);
+  setWidth(480);
+  win.dispatchEvent(new win.Event('resize'));
+  expect(vResize.left).toBe(false);
+  expect(vResize.right).toBe(false);
+  expect(boxResize.querySelector<HTMLElement>('#board-left')!.hidden).toBe(true);
+  expect(boxResize.querySelector<HTMLElement>('#board-right')!.hidden).toBe(true);
+ } finally {
+  setWidth(origWidth);
+  box480.remove();box720.remove();boxResize.remove();
+ }
+});
+
+test('样式表具备 860px/640px 覆层抽屉断点、顶栏换行及深浅色 WCAG 2.1 AA（≥4.5:1）语义色板',()=>{
+ const css=readFileSync(new URL('./style.css',import.meta.url),'utf8');
+ const mediaRules=[...sheet.cssRules].filter((r):r is CSSMediaRule=>r.type===4);
+ const findMedia=(cond:string)=>mediaRules.find(m=>(m.conditionText||m.media?.mediaText||'').replace(/\s+/g,'').includes(cond));
+
+ const m860=findMedia('max-width:860px');
+ expect(m860).toBeDefined();
+ const m860Rules=[...m860!.cssRules].filter((r):r is CSSStyleRule=>r.type===1);
+ const grid860=m860Rules.find(r=>r.selectorText.includes('.board-grid'));
+ expect(grid860?.style.getPropertyValue('grid-template-columns').replace(/\s+/g,'')).toBe('minmax(0,1fr)');
+ const drawer860=m860Rules.find(r=>r.selectorText.includes('.board-left')&&r.selectorText.includes('.board-right'));
+ expect(drawer860?.style.getPropertyValue('position')).toBe('absolute');
+
+ const m640=findMedia('max-width:640px');
+ expect(m640).toBeDefined();
+
+ const topRules=[...sheet.cssRules].filter((r):r is CSSStyleRule=>r.type===1);
+ const boardAppBar=topRules.find(r=>r.selectorText==='#board-view .app-bar');
+ expect(boardAppBar?.style.getPropertyValue('flex-wrap')).toBe('wrap');
+
+ const parseTokens=(scheme:'dark'|'light')=>{
+  const m=css.match(new RegExp(`@media \\(prefers-color-scheme:${scheme}\\)\\{:root\\{([^}]+)\\}\\}`));
+  expect(m).not.toBeNull();
+  const map:Record<string,string>={};
+  for(const part of m![1]!.split(';')){
+   const i=part.indexOf(':');
+   if(i>0)map[part.slice(0,i).trim()]=part.slice(i+1).trim();
+  }
+  return map;
+ };
+ const toRgb=(hex:string):[number,number,number]=>{
+  const h=hex.replace('#','');
+  const full=h.length===3?h.split('').map(c=>c+c).join(''):h;
+  return [parseInt(full.slice(0,2),16),parseInt(full.slice(2,4),16),parseInt(full.slice(4,6),16)];
+ };
+ const luminance=(hex:string)=>{
+  const [r,g,b]=toRgb(hex).map(v=>{const s=v/255;return s<=0.03928?s/12.92:((s+0.055)/1.055)**2.4;});
+  return 0.2126*r!+0.7152*g!+0.0722*b!;
+ };
+ const contrast=(fg:string,bg:string)=>{
+  const l1=luminance(fg),l2=luminance(bg);
+  return (Math.max(l1,l2)+0.05)/(Math.min(l1,l2)+0.05);
+ };
+
+ const ruleColor=(sel:string)=>topRules.find(r=>r.selectorText===sel)?.style.getPropertyValue('color')??'';
+ expect(ruleColor('.mmf-edge-label.kind-start')).toContain('var(--edge-start-fg)');
+ expect(ruleColor('.mmf-edge-label.kind-launch')).toContain('var(--edge-launch-fg)');
+ expect(ruleColor('.tk-h')).toContain('var(--danger-fg');
+ expect(ruleColor('.tk-st.st-awaiting_human')).toContain('var(--awaiting-fg)');
+ expect(ruleColor('.tk-st.st-running')).toContain('var(--running-fg)');
+
+ for(const scheme of ['dark','light'] as const){
+  const t=parseTokens(scheme);
+  expect(contrast(t['--edge-start-fg']!,t['--card']!)).toBeGreaterThanOrEqual(4.5);
+  expect(contrast(t['--edge-launch-fg']!,t['--card']!)).toBeGreaterThanOrEqual(4.5);
+  expect(contrast(t['--danger-fg']!,t['--red']!)).toBeGreaterThanOrEqual(4.5);
+  expect(contrast(t['--awaiting-fg']!,t['--card']!)).toBeGreaterThanOrEqual(4.5);
+  expect(contrast(t['--running-fg']!,t['--card']!)).toBeGreaterThanOrEqual(4.5);
+ }
+});
